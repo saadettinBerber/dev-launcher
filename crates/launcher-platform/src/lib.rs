@@ -1,9 +1,11 @@
 //! Operating-system path resolution, prerequisite discovery, and filesystem helpers.
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn platform_crate_compiles() {
-        assert_eq!(env!("CARGO_PKG_NAME"), "launcher-platform");
-    }
-}
+pub mod error;
+pub mod fs_link;
+pub mod paths;
+pub mod prereq;
+
+pub use error::PlatformError;
+pub use fs_link::{ensure_dir, sync_directory_link};
+pub use paths::{LauncherPaths, SystemBaseDirs, TargetOs};
+pub use prereq::{PrerequisiteStatus, check_prerequisites, find_executable_in_dirs};
