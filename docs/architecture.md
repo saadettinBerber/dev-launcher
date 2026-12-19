@@ -102,8 +102,8 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü, zamanlayıcı)
 | 1 | `D1-saadettinBerber` | `main` (`feat/workspace-skeleton`) | 4 crate'lik workspace, `Cargo.lock` ve 7 araçlı `catalog.toml` | Tamamlandı (`6a95238`) |
 | 2 | `D2-saadettinBerber` | `feat/platform-paths` | `launcher-platform`: OS dizinleri, önkoşullar ve symlink yardımcıları (paralel) | Tamamlandı |
 | 2 | `D3-saadettinBerber` | `feat/catalog-state` | `launcher-catalog`: manifest, `installed.json`, `settings.json` ve `SHA` karşılaştırma (paralel) | Tamamlandı |
-| 3 | `R1` | `main` | `launcher-platform` ve `launcher-catalog` birleşik refactor ve doğrulama | Bekliyor |
-| 4 | `D4-saadettinBerber` | `feat/installer-engine` | `launcher-installer`: adaptörler, canlı log, `target/` temizliği ve geçici git repo testleri | Bekliyor |
+| 3 | `R1` | `main` | `launcher-platform` ve `launcher-catalog` birleşik refactor ve doğrulama | Tamamlandı (`78c46c6`) |
+| 4 | `D4-saadettinBerber` | `feat/installer-engine` | `launcher-installer`: adaptörler, canlı log, `target/` temizliği ve geçici git repo testleri | Tamamlandı (`44ddba6`) |
 | 5 | `D5-saadettinBerber` | `feat/gpui-desktop-app` | `launcher-app`: `gpui-kit` penceresi, filtreler, kur/güncelle, `auto_update`, Ayarlar ve ikon | Bekliyor |
 | 6 | `R2` | `main` | Tam uygulama ve test refactor | Bekliyor |
 
