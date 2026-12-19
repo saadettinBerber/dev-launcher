@@ -36,6 +36,8 @@ Bu dosya, depo içindeki kalıcı mühendislik yaklaşımını, çalışma sın�
 
 - `gpui-kit` ve `gpui-kit-design-guides` kurallarına uy; API'leri tahmin etme, kaynaktan doğrula.
 
+- Ekran tasarım tarifi, görsel dil ve etkileşim kararlarında güncel `docs/design/design-spec.md` ile birlikte `clean-artcraft-ui` (`artcraft-ui-design` ve `ui-design-principles`) skill'lerini esas al.
+
 - Bileşen kodlarına ham renk değeri gömme; tema ve vurgu renklerini tek tema katmanından oku.
 
 - Uygulama yalnızca kendi yönettiği kaynak, ayar ve bağlantı alanlarına yazar; kullanıcının geliştirme klasörlerine veya mevcut gerçek dosya/dizinlerine dokunmaz.
@@ -55,6 +57,7 @@ Bu dosya, depo içindeki kalıcı mühendislik yaklaşımını, çalışma sın�
 | *Effective Rust* | Kitap maddeleri (ör. Item 25–26) ve değişen kodda `rust-check` | Crate sınırları, `feature` seçimi, sahiplik/ödünç alma, hata türü ve API tasarımında |
 | `rust-development` | Proje dışındaki rehber (`docs/clean-code.md`, `docs/google-rust.md`, `docs/proje-yapisi.md`) | Örnek desenler, API inceleme tercihleri ve paket sınırı karşılaştırmalarında |
 | `gpui-kit` | `gpui-kit` ve `gpui-kit-design-guides` skill belgeleri | Yalnızca `launcher-app` ekran, bileşen, tema ve yerleşim kararlarında |
+| `clean-artcraft-ui` | `saadettinBerber/clean-artcraft-ui` deposu (`artcraft-ui-design` ve `ui-design-principles` skill'leri) | Masaüstü ekran tasarım tarifi, ArtCraft görsel dili, tipografi ve etkileşim kararlarında |
 
 ## Rust skill akışı
 
@@ -74,7 +77,7 @@ Bu dosya, depo içindeki kalıcı mühendislik yaklaşımını, çalışma sın�
 
 - Ortak Clean Code kuralları ve test/refactoring ilkeleri gerektiğinde `clean-code-*` skill'lerinden desteklenir.
 
-- Arayüz ekranları ve bileşen kararları için `gpui-kit` ve `gpui-kit-design-guides` birlikte uygulanır.
+- Arayüz ekran tasarımı ve görsel dil kararları için `clean-artcraft-ui` (`artcraft-ui-design`, `ui-design-principles`), `launcher-app` bileşen ve uygulama kararları için `gpui-kit` ile `gpui-kit-design-guides` birlikte uygulanır.
 
 ## Geliştirme süreci ve Git disiplini
 
