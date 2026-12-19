@@ -42,6 +42,20 @@ Bu dosya, depo içindeki kalıcı mühendislik yaklaşımını, çalışma sın�
 
 - Platform farklarını (yollar, önkoşullar, bağlantılar) dar platform sınırında izole et.
 
+## Geliştirme kaynakları
+
+---
+
+**Tasarım, uygulama ve inceleme kararlarında ilgili kaynağı kullan; yerel araç (`kb` veya `rust-check`) kurulu değilse bunu eksiklik olarak not et, kural uydurma.**
+
+| Kaynak | Erişim | Ne zaman kullanılır? |
+|---|---|---|
+| `kb` (`knowledge-bank`) | `kb coding-principles list [count]`, `search "<metin>" [count]`, `show <id> [--full]` (`--json` ve `kb tools` destekler) | İlke bankasını dosya yolu tahmin etmeden sorgulamak gerektiğinde |
+| `coding-principles` | `kb` üzerinden `coding-principles` bankası | Mimari, adlandırma, soyutlama, test ve refactoring kararlarını gerekçelendirirken |
+| *Effective Rust* | Kitap maddeleri (ör. Item 25–26) ve değişen kodda `rust-check` | Crate sınırları, `feature` seçimi, sahiplik/ödünç alma, hata türü ve API tasarımında |
+| `rust-development` | Proje dışındaki rehber (`docs/clean-code.md`, `docs/google-rust.md`, `docs/proje-yapisi.md`) | Örnek desenler, API inceleme tercihleri ve paket sınırı karşılaştırmalarında |
+| `gpui-kit` | `gpui-kit` ve `gpui-kit-design-guides` skill belgeleri | Yalnızca `launcher-app` ekran, bileşen, tema ve yerleşim kararlarında |
+
 ## Rust skill akışı
 
 ---

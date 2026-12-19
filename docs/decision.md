@@ -14,9 +14,11 @@
 | Mimari tasarım | Markdown | [architecture.md](architecture.md) |
 | Araştırma ve mimari tasarım | Markdown | [research.md](plans/research.md) |
 | Karar ve plan biçimi | Markdown | `clean-skillcraft` (`skills/partials/decision-format.md`, `skills/cores/decision-management.md`) |
-| Rust geliştirme standartları | Markdown | `rust-development` (`AGENTS.md`, `docs/clean-code.md`, `docs/proje-yapisi.md`) |
+| Rust geliştirme standartları | Markdown | `rust-development` (`AGENTS.md`, `docs/clean-code.md`, `docs/google-rust.md`, `docs/proje-yapisi.md`) |
+| *Effective Rust* | Kitap ve denetim | Kitap maddeleri (ör. Item 25–26) ve değişen kodda `rust-check` |
 | GPUI Kit kuralları | Markdown | `gpui-kit` ve `gpui-kit-design-guides` skill belgeleri (`gpui-kit = "=0.11.0"` referansı: `Oku/oku-translate`) |
-| Kodlama ilkeleri | Bilgi bankası | `coding-principles` (`kb principles`) |
+| Bilgi bankası CLI | CLI aracı | `kb` (`knowledge-bank`; `kb tools`, `--json`) |
+| Kodlama ilkeleri | Bilgi bankası | `coding-principles` (`kb coding-principles`) |
 
 ## Onaylanan mimari kararlar
 
