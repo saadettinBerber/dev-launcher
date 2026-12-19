@@ -76,7 +76,7 @@ Bu sırayı bilmek, sistemde zaten kurulu araçları yanlışlıkla yeniden kurm
 2. **Manuel yol (`tool_local_paths`):** `--tool-local-path <ID>=<PATH>` tanımlıysa ve yol varsa `external (manual_path)` döner (`auto_discovery` kapalı olsa bile).
 3. **Otomatik keşif (`auto_discovery = true`):**
    - `knowledge_repo`: Önce `knowledge-bank/<id>` bağlantısını (yönetilen `sources/` dışını gösteren symlink veya gerçek dizin) kontrol eder, sonra `discovery_dirs` tarar.
-   - `cargo_bin` ve `custom_command`: Önce `binary` adını sistem ikili dizinlerinde arar, sonra `discovery_dirs` tarar.
+   - `cargo_bin` ve `custom_command`: Önce `discovery_dirs` tarar, eşleşme yoksa `binary` adını sistem ikili dizinlerinde arar.
    - `script_tool`: Yalnızca `discovery_dirs` tarar.
 4. **`discovery_dirs` davranışı:** Eklenen her dizinin **yalnızca bir alt seviyesinde** `<id>` veya `<repo_slug>` klasör adını arar. İç içe geçmiş klasörleri (ör. `DSH/dsh-ecosystem/dsh-bridge`) bulmak için doğrudan üst ebeveyn dizini (`.../DSH/dsh-ecosystem`) ekle.
 

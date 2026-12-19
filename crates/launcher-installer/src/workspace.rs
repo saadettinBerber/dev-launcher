@@ -226,18 +226,19 @@ impl LauncherWorkspace {
         if self.installed.get(spec.id()).is_some() {
             return None;
         }
-
         if let Some(manual) = self.settings.tool_local_path(spec.id()) {
             return manual.exists().then(|| ExternalInstallation {
                 path: manual.to_path_buf(),
                 source: ExternalSource::ManualPath,
             });
         }
-
         if !self.settings.auto_discovery() {
             return None;
         }
+        self.detect_auto_discovered_tool(spec)
+    }
 
+    fn detect_auto_discovered_tool(&self, spec: &ToolSpec) -> Option<ExternalInstallation> {
         match spec.kind() {
             ToolKind::KnowledgeRepo => inspect_knowledge_link(
                 &self.paths.knowledge_link_path(spec.id()),
@@ -248,16 +249,20 @@ impl LauncherWorkspace {
                 source: ExternalSource::KnowledgeLink,
             })
             .or_else(|| self.find_in_discovery_dirs(spec)),
-            ToolKind::CargoBin | ToolKind::CustomCommand => spec
-                .binary()
-                .and_then(find_binary_on_system)
-                .map(|path| ExternalInstallation {
-                    path,
-                    source: ExternalSource::SystemBinary,
-                })
-                .or_else(|| self.find_in_discovery_dirs(spec)),
+            ToolKind::CargoBin | ToolKind::CustomCommand => self
+                .find_in_discovery_dirs(spec)
+                .or_else(|| self.find_system_binary(spec)),
             ToolKind::ScriptTool => self.find_in_discovery_dirs(spec),
         }
+    }
+
+    fn find_system_binary(&self, spec: &ToolSpec) -> Option<ExternalInstallation> {
+        spec.binary()
+            .and_then(find_binary_on_system)
+            .map(|path| ExternalInstallation {
+                path,
+                source: ExternalSource::SystemBinary,
+            })
     }
 
     pub fn detect_all_external_tools(&self) -> BTreeMap<String, ExternalInstallation> {
@@ -561,7 +566,9 @@ fn normalize_override(path: Option<PathBuf>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{LauncherWorkspace, LoadMode};
-    use launcher_catalog::{ExternalSource, InstalledRecord, ToolKind, ToolOrigin, ToolSpecDraft};
+    use launcher_catalog::{
+        ExternalSource, InstalledRecord, ToolKind, ToolOrigin, ToolSpec, ToolSpecDraft,
+    };
     use launcher_platform::{SystemBaseDirs, TargetOs};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -620,6 +627,51 @@ mod tests {
             working_dir: None,
             icon: None,
         }
+    }
+
+    fn open_strict_workspace(root: &TempDir) -> LauncherWorkspace {
+        let base = sample_base(root);
+        let cfg = root.0.join("cfg");
+        LauncherWorkspace::open_for_base(
+            TargetOs::current(),
+            &base,
+            Some(cfg),
+            None,
+            LoadMode::Strict,
+        )
+        .expect("open workspace")
+    }
+
+    fn add_cargo_bin_tool(ws: &mut LauncherWorkspace, id: &str, binary: &str) -> ToolSpec {
+        let mut draft = custom_draft(id);
+        draft.kind = ToolKind::CargoBin;
+        draft.binary = Some(binary.to_owned());
+        draft.install_command = None;
+        ws.add_custom_tool(draft, None)
+            .expect("add custom tool")
+            .spec
+    }
+
+    #[test]
+    fn cargo_bin_prefers_discovery_dir_over_system_binary() {
+        let root = TempDir::new("cargo-bin-precedence");
+        let mut ws = open_strict_workspace(&root);
+        let spec = add_cargo_bin_tool(&mut ws, "git-backed-cli", "git");
+        let binary_hit = ws.detect_external_tool(&spec).expect("detect binary");
+        assert_eq!(binary_hit.source, ExternalSource::SystemBinary);
+
+        let scan_dir = root.0.join("projects");
+        let scan_match = scan_dir.join("git-backed-cli");
+        fs::create_dir_all(&scan_match).expect("create scan match");
+        ws.add_discovery_dir(scan_dir.clone()).expect("add dir");
+
+        let dir_hit = ws.detect_external_tool(&spec).expect("detect dir");
+        assert_eq!(dir_hit.source, ExternalSource::DiscoveryDir);
+        assert_eq!(dir_hit.path, scan_match);
+
+        assert!(ws.remove_discovery_dir(&scan_dir).expect("remove dir"));
+        let fallback = ws.detect_external_tool(&spec).expect("fallback binary");
+        assert_eq!(fallback.source, ExternalSource::SystemBinary);
     }
 
     #[test]
