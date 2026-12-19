@@ -63,17 +63,21 @@ Bu dosya, depo içindeki kalıcı mühendislik yaklaşımını, çalışma sın�
 
 ---
 
-**Değişikliğin bulunduğu aşamaya göre `clean-skillcraft` içindeki ilgili Rust skill'ini kullan.**
+**Değişikliğin bulunduğu adıma göre `clean-skillcraft` içindeki ilgili Rust skill'ini kullan; ayrıntılı uygulama kuralları ilgili skill dosyasındadır.**
 
 | Aşama | Skill | Ne yapar? |
 |---|---|---|
 | Yönlendirme | `rust-next-step` | Değişikliğin nerede durduğunu ve sırada hangi skill'in olduğunu söyler; önerip durur. |
 | Araştırma ve tasarım | `rust-thinking-before-coding` | Kodu, testleri ve proje kaynaklarını inceler; iş mantığını kontrol edip tasarım önerir. |
-| Planlama | `rust-planner` | İş sırası, Green denetimleri ve zorunlu refactor noktalarıyla kompakt bir plan hazırlar; onay için durur. |
+| Planlama | `rust-planner` | İş sırası, Green denetimleri ve zorunlu `R<n>` refactor noktalarıyla kompakt bir plan hazırlar; onay için durur. |
 | Plan inceleme | `rust-plan-review` | Planı bağımsız inceleyicilerle dosya değiştirmeden kaynaklar, worktree, kabul testleri ve refactor açısından denetler. |
 | Koordinasyon | `rust-orchestrator` | Onaylı planı seçili worktree ve çatışma kuralına göre doğrulama ve birleştirmeye kadar yönetir. |
-| Uygulama | `rust-developer` | Onaylı bir işi veya atanan Red/Green adımını uygular; Green içinde doğrular ve planlı refactor noktalarına uyar. |
-| İyileştirme | `rust-refactoring` | Yeşil testler üzerinde üretim kodunu ve testleri tam kontrol listesi ve proje kaynaklarıyla refactor eder. |
+| TDD: Red | `rust-developer` | Değişiklik öncesi beklenen başarısızlığı kanıtlayan davranışı ve testi yazar; `test(<kapsam>): ...` ile kaydeder. |
+| TDD: Green | `rust-developer` | Onaylı tasarımı uygulayıp testi geçirir; ilgili testler ve `rust-check` birlikte geçmeden `feat`/`fix` commit'i atmaz. |
+| TDD: Refactor | `rust-refactoring` | Yeşil testler üzerinde üretim ve test kodunu planlı `R<n>` noktasında birlikte iyileştirir; değişiklik varsa `refactor(<kapsam>): ...` atar. |
+| Belgesiz okuma (planlandıysa) | `clean-code-test-readability` | Refactor sonrası planı görmeyen okuyucu gözüyle davranışın test ve koddan anlaşılırlığını kontrol eder. |
+
+- `rust-developer` ardışık işte Red ve Green'i birlikte, paralel düzende ise rol bazlı devirle yürütür. Her yolculuk veya dilim plandaki bir `R<n>` refactor noktasına bağlanır; kapsanmamış ya da bekleyen refactor varken iş kapatılmaz.
 
 - Ortak Clean Code kuralları ve test/refactoring ilkeleri gerektiğinde `clean-code-*` skill'lerinden desteklenir.
 
@@ -87,7 +91,7 @@ Bu dosya, depo içindeki kalıcı mühendislik yaklaşımını, çalışma sın�
 
 - Çekirdek davranışı UI açmadan birim ve geçici yerel git repo testleriyle doğrula.
 
-- Bağımsız işlerde paralel worktree kullan; dal ve worktree adlarını açık ve konuya özel seç (`feat/...`, `fix/...`, `refactor/...`). Dal veya worktree adlarında kullanıcı adı yer almaz.
+- Bağımsız işlerde paralel worktree kullan; dal ve worktree adlarını açık ve konuya özel seç (`feat/...`, `fix/...`, `refactor/...`). Dal veya worktree adlarında kullanıcı adı yer almaz; iş kimlikleri (`D<n>-...`) yalnızca karar ve plan belgelerinde kullanılır. Bu kural, genel skill varsayılanlarına göre önceliklidir.
 
 - Commit mesajlarını Conventional Commits biçiminde tut (en çok 72 karakter, sonda nokta yok).
 
