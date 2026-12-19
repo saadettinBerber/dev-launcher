@@ -1766,7 +1766,13 @@ impl Render for LauncherApp {
 
         let header = render_global_header(self, self.active_screen, self.log_open, &palette, cx);
 
-        let mut body = div().flex_1().min_h_0().w_full().flex().flex_col();
+        let mut body = div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col();
         match self.active_screen {
             ActiveScreen::Settings => {
                 body = body.child(render_settings_view(self, &palette, cx));

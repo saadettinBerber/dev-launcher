@@ -1,6 +1,6 @@
 use gpui_kit::{
-    Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, px,
+    Context, Div, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 use crate::app::LauncherApp;
@@ -29,24 +29,14 @@ pub fn render_guide_view(
 
     let sidebar = render_guide_sidebar(active_category, trimmed_query, palette, cx);
 
-    let mut content = div()
-        .id("guide-scroll-body")
-        .flex_1()
-        .h_full()
-        .overflow_y_scroll()
-        .bg(palette.surface_canvas)
-        .p(px(24.0))
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(render_header_card(
-            trimmed_query,
-            total_matches,
-            visible_entries.len(),
-            open_count,
-            palette,
-            cx,
-        ));
+    let mut content_stack = guide_content_stack().child(render_header_card(
+        trimmed_query,
+        total_matches,
+        visible_entries.len(),
+        open_count,
+        palette,
+        cx,
+    ));
 
     if !is_searching
         && matches!(
@@ -54,10 +44,10 @@ pub fn render_guide_view(
             GuideCategory::All | GuideCategory::ToolKinds
         )
     {
-        content = content.child(render_concepts_card(palette));
+        content_stack = content_stack.child(render_concepts_card(palette));
     }
 
-    content = content.child(render_faq_card(
+    content_stack = content_stack.child(render_faq_card(
         &visible_entries,
         app,
         trimmed_query,
@@ -66,13 +56,45 @@ pub fn render_guide_view(
         cx,
     ));
 
+    guide_row_container()
+        .child(sidebar)
+        .child(guide_scroll_body(palette).child(content_stack))
+}
+
+fn guide_row_container() -> Div {
     div()
         .w_full()
         .h_full()
+        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
         .flex()
         .flex_row()
-        .child(sidebar)
-        .child(content)
+}
+
+fn guide_scroll_body(palette: &ThemePalette) -> Stateful<Div> {
+    div()
+        .id("guide-scroll-body")
+        .flex_1()
+        .h_full()
+        .min_w_0()
+        .min_h_0()
+        .overflow_x_hidden()
+        .overflow_y_scroll()
+        .bg(palette.surface_canvas)
+        .flex()
+        .flex_col()
+}
+
+fn guide_content_stack() -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .p(px(24.0))
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
 }
 
 fn render_guide_sidebar(
@@ -257,7 +279,7 @@ fn render_header_card(
     };
 
     let e_action = cx.entity().clone();
-    let mut actions = div().flex().items_center().gap(px(10.0));
+    let mut actions = div().flex_shrink_0().flex().items_center().gap(px(10.0));
 
     if is_searching {
         actions = actions
@@ -306,6 +328,8 @@ fn render_header_card(
 
     div()
         .w_full()
+        .min_w_0()
+        .flex_shrink_0()
         .px(px(20.0))
         .py(px(16.0))
         .rounded(px(4.0))
@@ -326,6 +350,8 @@ fn render_header_card(
                 .gap(px(4.0))
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(px(17.0))
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                         .text_color(palette.text_primary)
@@ -333,6 +359,8 @@ fn render_header_card(
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(px(12.5))
                         .text_color(palette.text_secondary)
                         .child(subtitle),
@@ -342,13 +370,15 @@ fn render_header_card(
 }
 
 fn render_concepts_card(palette: &ThemePalette) -> Div {
-    let mut grid = div().w_full().flex().flex_wrap().gap(px(12.0));
+    let mut grid = div().w_full().min_w_0().flex().flex_wrap().gap(px(12.0));
     for concept in GUIDE_CONCEPTS {
         grid = grid.child(render_concept_tile(concept, palette));
     }
 
     div()
         .w_full()
+        .min_w_0()
+        .flex_shrink_0()
         .p(px(20.0))
         .rounded(px(4.0))
         .bg(palette.surface_card)
@@ -436,54 +466,51 @@ fn render_faq_card(
         )
     };
 
-    let mut card = div()
-        .w_full()
-        .rounded(px(4.0))
-        .overflow_hidden()
-        .bg(palette.surface_card)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .w_full()
-                .h(px(40.0))
-                .px(px(20.0))
-                .border_b_1()
-                .border_color(palette.border_subtle)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .text_size(px(9.5))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(palette.text_secondary)
-                        .child(header_title),
-                )
-                .child(
-                    div()
-                        .text_size(px(9.5))
-                        .text_color(palette.text_secondary)
-                        .whitespace_nowrap()
-                        .child(right_counter),
-                ),
-        );
+    let mut card = faq_card_shell(palette).child(
+        div()
+            .w_full()
+            .h(px(40.0))
+            .px(px(20.0))
+            .border_b_1()
+            .border_color(palette.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(px(9.5))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(palette.text_secondary)
+                    .child(header_title),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(9.5))
+                    .text_color(palette.text_secondary)
+                    .whitespace_nowrap()
+                    .child(right_counter),
+            ),
+    );
 
     if entries.is_empty() {
         let e_clear = cx.entity().clone();
         return card.child(
             div()
                 .w_full()
+                .min_w_0()
                 .p(px(28.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_size(px(12.5))
                         .text_color(palette.text_secondary)
                         .child("Bu aramaya veya kategoriye uyan soru/kavram bulunamadı."),
@@ -509,6 +536,20 @@ fn render_faq_card(
     }
 
     card
+}
+
+fn faq_card_shell(palette: &ThemePalette) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .rounded(px(4.0))
+        .overflow_hidden()
+        .bg(palette.surface_card)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .flex_col()
 }
 
 fn render_faq_row(
@@ -560,6 +601,7 @@ fn render_faq_row(
         ))
         .cursor_pointer()
         .w_full()
+        .min_w_0()
         .px(px(20.0))
         .py(px(13.0))
         .flex()
@@ -601,7 +643,7 @@ fn render_faq_row(
         )
         .child(tag_badge);
 
-    let mut container = div().w_full().flex().flex_col().bg(if expanded {
+    let mut container = div().w_full().min_w_0().flex().flex_col().bg(if expanded {
         palette.surface_hover
     } else {
         palette.surface_card
@@ -621,23 +663,10 @@ fn render_faq_row(
 }
 
 fn render_faq_answer_body(entry: &GuideEntry, palette: &ThemePalette) -> Div {
-    let mut body = div()
-        .w_full()
-        .pl(px(42.0))
-        .pr(px(24.0))
-        .pb(px(16.0))
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(palette.text_secondary)
-                .child(entry.answer),
-        );
+    let mut body = faq_answer_body_shell().child(faq_answer_text(entry.answer, palette));
 
     if !entry.chips.is_empty() {
-        let mut chips = div().flex().flex_wrap().items_center().gap(px(8.0));
+        let mut chips = faq_chips_row();
         for chip in entry.chips {
             chips = chips.child(render_guide_chip(chip, palette));
         }
@@ -645,6 +674,37 @@ fn render_faq_answer_body(entry: &GuideEntry, palette: &ThemePalette) -> Div {
     }
 
     body
+}
+
+fn faq_answer_body_shell() -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .pl(px(42.0))
+        .pr(px(24.0))
+        .pb(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+}
+
+fn faq_answer_text(answer: &'static str, palette: &ThemePalette) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .text_size(px(12.0))
+        .text_color(palette.text_secondary)
+        .child(answer)
+}
+
+fn faq_chips_row() -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
 }
 
 fn render_guide_chip(chip: &GuideChip, palette: &ThemePalette) -> Div {
@@ -657,7 +717,10 @@ fn render_guide_chip(chip: &GuideChip, palette: &ThemePalette) -> Div {
 
     div()
         .px(px(8.0))
-        .h(px(21.0))
+        .py(px(3.0))
+        .min_h(px(21.0))
+        .max_w_full()
+        .min_w_0()
         .rounded(px(3.0))
         .bg(palette.surface_card)
         .border_1()
@@ -666,6 +729,106 @@ fn render_guide_chip(chip: &GuideChip, palette: &ThemePalette) -> Div {
         .items_center()
         .text_size(px(9.5))
         .text_color(text_color)
-        .whitespace_nowrap()
         .child(chip.text)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{DefiniteLength, Length, Overflow, Styled, WhiteSpace, px, relative};
+    use launcher_catalog::ThemePreference;
+
+    use super::{
+        faq_answer_body_shell, faq_answer_text, faq_card_shell, faq_chips_row, guide_content_stack,
+        guide_row_container, guide_scroll_body, render_guide_chip,
+    };
+    use crate::guide::{GuideChip, GuideChipTone};
+    use crate::theme::ThemePalette;
+
+    fn zero_px() -> Option<Length> {
+        Some(Length::Definite(DefiniteLength::Absolute(px(0.0).into())))
+    }
+
+    fn full_ratio() -> Option<Length> {
+        Some(Length::Definite(relative(1.0)))
+    }
+
+    fn dark_palette() -> ThemePalette {
+        ThemePalette::resolve(ThemePreference::Dark, "blue", true)
+    }
+
+    #[test]
+    fn guide_row_container_bounds_both_axes_and_clips_overflow() {
+        let mut row = guide_row_container();
+        let style = row.style();
+
+        assert_eq!(style.min_size.width, zero_px());
+        assert_eq!(style.min_size.height, zero_px());
+        assert_eq!(style.overflow.x, Some(Overflow::Hidden));
+        assert_eq!(style.overflow.y, Some(Overflow::Hidden));
+    }
+
+    #[test]
+    fn guide_scroll_body_allows_shrinking_and_scrolls_only_vertically() {
+        let palette = dark_palette();
+        let mut body = guide_scroll_body(&palette);
+        let style = body.style();
+
+        assert_eq!(style.min_size.width, zero_px());
+        assert_eq!(style.min_size.height, zero_px());
+        assert_eq!(style.overflow.x, Some(Overflow::Hidden));
+        assert_eq!(style.overflow.y, Some(Overflow::Scroll));
+    }
+
+    #[test]
+    fn guide_content_stack_refuses_to_shrink_vertically_when_entries_expand() {
+        let mut stack = guide_content_stack();
+        let style = stack.style();
+
+        assert_eq!(style.size.width, full_ratio());
+        assert_eq!(style.min_size.width, zero_px());
+        assert_eq!(style.flex_shrink, Some(0.0));
+    }
+
+    #[test]
+    fn faq_card_shell_refuses_to_shrink_so_overflow_hidden_never_clips_rows() {
+        let palette = dark_palette();
+        let mut card = faq_card_shell(&palette);
+        let style = card.style();
+
+        assert_eq!(style.size.width, full_ratio());
+        assert_eq!(style.min_size.width, zero_px());
+        assert_eq!(style.flex_shrink, Some(0.0));
+        assert_eq!(style.overflow.x, Some(Overflow::Hidden));
+        assert_eq!(style.overflow.y, Some(Overflow::Hidden));
+    }
+
+    #[test]
+    fn faq_answer_containers_constrain_width_so_long_text_wraps() {
+        let palette = dark_palette();
+        let mut body = faq_answer_body_shell();
+        let mut answer = faq_answer_text("uzun metin", &palette);
+        let mut chips = faq_chips_row();
+
+        assert_eq!(body.style().size.width, full_ratio());
+        assert_eq!(body.style().min_size.width, zero_px());
+        assert_eq!(answer.style().size.width, full_ratio());
+        assert_eq!(answer.style().min_size.width, zero_px());
+        assert_eq!(chips.style().size.width, full_ratio());
+        assert_eq!(chips.style().min_size.width, zero_px());
+    }
+
+    #[test]
+    fn guide_chip_caps_width_and_allows_wrapping_for_long_paths() {
+        let palette = dark_palette();
+        let chip_data = GuideChip {
+            text: "~/Library/Application Support/dev-launcher/sources",
+            tone: GuideChipTone::Neutral,
+        };
+        let mut chip = render_guide_chip(&chip_data, &palette);
+        let style = chip.style();
+
+        assert_eq!(style.max_size.width, full_ratio());
+        assert_eq!(style.min_size.width, zero_px());
+        assert_ne!(style.text.white_space, Some(WhiteSpace::Nowrap));
+    }
 }
