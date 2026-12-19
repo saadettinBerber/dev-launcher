@@ -2,12 +2,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Hsla, Image, ImageFormat, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    px,
+    Anchor, AnyElement, App, Div, ElementId, Entity, Hsla, Image, ImageFormat, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, Window,
+    component::{
+        button::Button,
+        menu::{DropdownMenu, PopupMenuItem},
+        tooltip::Tooltip,
+    },
+    div, img, px,
 };
-use launcher_catalog::ToolKind;
+use launcher_catalog::{ToolKind, ToolSpec};
 
+use crate::app::LauncherApp;
+use crate::state::ToolRuntime;
 use crate::theme::{ThemePalette, ToolMonogramColors};
 
 static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
@@ -110,6 +117,19 @@ pub fn status_badge(label: &str, color: Hsla, palette: &ThemePalette) -> Div {
         .text_color(color)
         .whitespace_nowrap()
         .child(label.to_owned())
+}
+
+pub fn status_badge_with_tooltip(
+    id: impl Into<ElementId>,
+    label: &str,
+    tooltip: String,
+    color: Hsla,
+    palette: &ThemePalette,
+) -> AnyElement {
+    status_badge(label, color, palette)
+        .id(id.into())
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .into_any_element()
 }
 
 pub fn indeterminate_bar(palette: &ThemePalette) -> Div {
@@ -268,6 +288,70 @@ where
     }
 
     btn.into_any_element()
+}
+
+pub fn tool_more_menu(
+    id: impl Into<ElementId>,
+    spec: &ToolSpec,
+    runtime: &ToolRuntime,
+    entity: Entity<LauncherApp>,
+    height: f32,
+) -> AnyElement {
+    let detail_lines = runtime.menu_detail_lines(spec);
+    let building = runtime.building;
+    let tool_id = spec.id().to_owned();
+    let label = format!("{} seçenekleri", spec.name());
+
+    Button::new(id)
+        .label("···")
+        .outline()
+        .compact()
+        .accessibility_label(label)
+        .min_w(px(30.0))
+        .h(px(height))
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            for line in &detail_lines {
+                menu = menu.item(PopupMenuItem::label(line.clone()));
+            }
+            menu = menu.separator();
+
+            let id_settings = tool_id.clone();
+            let e_settings = entity.clone();
+            menu = menu.item(
+                PopupMenuItem::new("Ayarlara git").on_click(move |_, window, cx| {
+                    e_settings.update(cx, |this, cx| {
+                        this.open_tool_in_settings(&id_settings, window, cx);
+                    });
+                }),
+            );
+
+            let id_log = tool_id.clone();
+            let e_log = entity.clone();
+            menu = menu.item(
+                PopupMenuItem::new("Logu görüntüle").on_click(move |_, _, cx| {
+                    e_log.update(cx, |this, cx| {
+                        this.open_log_for_tool(&id_log, cx);
+                    });
+                }),
+            );
+
+            if building {
+                let id_cancel = tool_id.clone();
+                let e_cancel = entity.clone();
+                menu = menu
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("İşlemi iptal et").on_click(move |_, _, cx| {
+                            e_cancel.update(cx, |this, cx| {
+                                this.cancel_tool(&id_cancel, cx);
+                            });
+                        }),
+                    );
+            }
+
+            menu
+        })
+        .into_any_element()
 }
 
 pub fn disabled_action_button(

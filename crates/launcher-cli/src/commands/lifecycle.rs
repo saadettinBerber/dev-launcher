@@ -1,8 +1,6 @@
 use std::sync::atomic::AtomicBool;
 
-use launcher_catalog::{
-    CatalogError, ToolStatus, evaluate_tool_status, evaluate_tool_status_with_external, short_sha,
-};
+use launcher_catalog::{CatalogError, ToolStatus, evaluate_tool_status, short_sha};
 use launcher_installer::{InstallError, Installer, LauncherWorkspace};
 use serde::Serialize;
 
@@ -104,13 +102,28 @@ pub(crate) fn run_update(
         .cloned()
         .ok_or_else(|| CatalogError::ToolNotFound(tool_id.to_owned()))?;
 
-    let external = workspace.detect_external_tool(&spec);
-    let status = evaluate_tool_status_with_external(
-        &spec,
-        workspace.installed(),
-        external.as_ref(),
-        env.lookup,
-    );
+    if let Some(external) = workspace.detect_external_tool(&spec) {
+        let dto = InstallOutcomeDto {
+            id: spec.id().to_owned(),
+            status: "external_skipped",
+            commit_sha: String::new(),
+            install_path: Some(external.path.display().to_string()),
+        };
+        if json {
+            write_json_success(env.stdout, "update", &dto).map_err(io_err)?;
+        } else {
+            writeln!(
+                env.stdout,
+                "Skipping {}: externally managed ({})",
+                dto.id,
+                external.path.display()
+            )
+            .map_err(io_err)?;
+        }
+        return Ok(());
+    }
+
+    let status = evaluate_tool_status(&spec, workspace.installed(), env.lookup);
     match status {
         ToolStatus::NotInstalled => Err(CliError::ToolNotInstalled(tool_id.to_owned())),
         ToolStatus::External { path, .. } => {

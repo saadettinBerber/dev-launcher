@@ -14,9 +14,9 @@ use gpui_kit::{
     div,
 };
 use launcher_catalog::{
-    Catalog, ExternalInstallation, GitLsRemoteLookup, LauncherSettings, ThemePreference, ToolIcon,
-    ToolKind, ToolOrigin, ToolSpec, ToolStatus, ViewMode, evaluate_tool_status_with_external,
-    slugify_tool_id, validate_icon_source,
+    Catalog, GitLocalCommitLookup, GitLsRemoteLookup, LauncherSettings, ThemePreference, ToolIcon,
+    ToolKind, ToolOrigin, ToolSpec, ToolStatus, ViewMode,
+    evaluate_tool_status_with_external_and_local, slugify_tool_id, validate_icon_source,
 };
 use launcher_installer::{
     InstallError, Installer, LauncherWorkspace, SystemCommandRunner, SystemPrerequisiteChecker,
@@ -487,6 +487,19 @@ impl LauncherApp {
         cx.notify();
     }
 
+    pub fn open_tool_in_settings(
+        &mut self,
+        tool_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.catalog().find(tool_id).is_none() {
+            return;
+        }
+        self.select_editor_tool(tool_id, window, cx);
+        self.open_settings_section(SettingsSection::Tools, window, cx);
+    }
+
     pub fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.editor.confirming_delete = false;
         self.active_screen = ActiveScreen::Tools;
@@ -874,10 +887,21 @@ impl LauncherApp {
             if let Some(rt) = self.runtimes.get_mut(id)
                 && !rt.building
             {
-                let next_status = external.get(id).map_or(
-                    ToolStatus::NotInstalled,
-                    ExternalInstallation::to_tool_status,
-                );
+                let next_status = match external.get(id) {
+                    None => ToolStatus::NotInstalled,
+                    Some(ext) => match &rt.status {
+                        ToolStatus::External {
+                            path,
+                            source,
+                            version,
+                        } if *path == ext.path && *source == ext.source => ToolStatus::External {
+                            path: path.clone(),
+                            source: *source,
+                            version: version.clone(),
+                        },
+                        _ => ext.to_tool_status(),
+                    },
+                };
                 if rt.status != next_status {
                     rt.last_error = None;
                     rt.status = next_status;
@@ -1192,11 +1216,12 @@ impl LauncherApp {
                 .tools()
                 .iter()
                 .map(|spec| {
-                    let status = evaluate_tool_status_with_external(
+                    let status = evaluate_tool_status_with_external_and_local(
                         spec,
                         &installed,
                         external.get(spec.id()),
                         &GitLsRemoteLookup,
+                        &GitLocalCommitLookup,
                     );
                     (spec.id().to_owned(), status)
                 })
@@ -1211,12 +1236,15 @@ impl LauncherApp {
                 this.last_check_label = current_clock_label();
                 let mut auto_targets = Vec::new();
                 for (id, status) in results {
-                    if this.workspace.catalog().find(&id).is_none()
-                        || this.workspace.installed().get(&id).is_none()
-                    {
+                    if this.workspace.catalog().find(&id).is_none() {
                         continue;
                     }
-                    let is_update = matches!(status, ToolStatus::UpdateAvailable { .. });
+                    let is_managed = this.workspace.installed().get(&id).is_some();
+                    if !is_managed && !matches!(status, ToolStatus::External { .. }) {
+                        continue;
+                    }
+                    let is_update =
+                        is_managed && matches!(status, ToolStatus::UpdateAvailable { .. });
                     if let Some(rt) = this.runtimes.get_mut(&id)
                         && !rt.building
                     {

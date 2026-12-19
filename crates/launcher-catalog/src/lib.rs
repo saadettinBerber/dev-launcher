@@ -20,8 +20,10 @@ pub use state::{
     LauncherSettings, ThemePreference, ViewMode,
 };
 pub use status::{
-    ExternalInstallation, ExternalSource, GitLsRemoteLookup, RemoteCommitLookup, ToolStatus,
+    ExternalInstallation, ExternalSource, ExternalVersionState, GitLocalCommitLookup,
+    GitLsRemoteLookup, LocalCommitLookup, NoLocalCommitLookup, RemoteCommitLookup, ToolStatus,
     evaluate_catalog, evaluate_tool_status, evaluate_tool_status_with_external,
-    parse_ls_remote_sha, parse_ls_remote_sha_for_ref, short_sha,
+    evaluate_tool_status_with_external_and_local, git_urls_match, parse_ls_remote_sha,
+    parse_ls_remote_sha_for_ref, short_sha,
 };
 pub use user_catalog::{USER_CATALOG_SCHEMA_VERSION, UserCatalog};

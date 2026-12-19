@@ -5,8 +5,8 @@ use crate::app::LauncherApp;
 use crate::state::{ToolBadgeKind, tool_kind_label};
 use crate::theme::ThemePalette;
 use crate::widgets::{
-    ButtonKind, action_button_sized, indeterminate_bar, industrial_switch, status_badge,
-    tool_icon_badge,
+    ButtonKind, action_button_sized, indeterminate_bar, industrial_switch,
+    status_badge_with_tooltip, tool_icon_badge, tool_more_menu,
 };
 
 pub fn render_tools_table(
@@ -88,10 +88,12 @@ fn render_table_row(
 ) -> Div {
     let runtime = app.runtime_for(spec.id());
     let badge_kind = runtime.badge();
-    let badge_color = badge_kind.color(palette);
+    let badge_color = runtime.badge_color(palette);
     let action_kind = badge_kind.action_button_kind();
-    let commit_color = if runtime.has_update() {
+    let commit_color = if runtime.has_update() || runtime.has_external_update() {
         palette.status_warning
+    } else if runtime.has_external_up_to_date() {
+        palette.status_success
     } else if badge_kind == ToolBadgeKind::External {
         palette.status_info
     } else {
@@ -101,11 +103,10 @@ fn render_table_row(
     let auto_update = app.settings().is_auto_update(spec.id());
     let id_toggle = spec.id().to_owned();
     let id_act = spec.id().to_owned();
-    let id_log = spec.id().to_owned();
     let id_cancel = spec.id().to_owned();
     let e_toggle = cx.entity().clone();
     let e_act = cx.entity().clone();
-    let e_log = cx.entity().clone();
+    let e_menu = cx.entity().clone();
     let e_cancel = cx.entity().clone();
 
     let mut name_col = div()
@@ -218,16 +219,12 @@ fn render_table_row(
             },
         ));
     } else {
-        action_col = action_col.child(action_button_sized(
-            gpui_kit::ElementId::Name(format!("tbl-log-{}", spec.id()).into()),
-            "Log",
-            ButtonKind::Ghost,
-            None,
+        action_col = action_col.child(tool_more_menu(
+            gpui_kit::ElementId::Name(format!("tbl-more-{}", spec.id()).into()),
+            spec,
+            runtime,
+            e_menu,
             30.0,
-            palette,
-            move |_, cx| {
-                e_log.update(cx, |this, cx| this.open_log_for_tool(&id_log, cx));
-            },
         ));
     }
 
@@ -250,8 +247,10 @@ fn render_table_row(
                 .text_color(palette.text_secondary)
                 .child(tool_kind_label(spec.kind())),
         )
-        .child(div().w(px(160.0)).flex().child(status_badge(
+        .child(div().w(px(160.0)).flex().child(status_badge_with_tooltip(
+            gpui_kit::ElementId::Name(format!("tbl-badge-{}", spec.id()).into()),
             badge_kind.label(),
+            runtime.badge_tooltip(),
             badge_color,
             palette,
         )))

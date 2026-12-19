@@ -1,7 +1,7 @@
 use launcher_catalog::{
-    CORE_PREREQUISITES, CatalogError, ExternalSource, ToolOrigin, ToolSpec, ToolStatus,
-    collect_prerequisite_names, evaluate_catalog, evaluate_tool_status_with_external,
-    redact_url_credentials, short_sha,
+    CORE_PREREQUISITES, CatalogError, ExternalSource, ExternalVersionState, GitLocalCommitLookup,
+    ToolOrigin, ToolSpec, ToolStatus, collect_prerequisite_names, evaluate_catalog,
+    evaluate_tool_status_with_external_and_local, redact_url_credentials, short_sha,
 };
 use launcher_installer::LauncherWorkspace;
 use serde::Serialize;
@@ -75,6 +75,8 @@ pub(crate) struct ToolStatusDto {
     pub external_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_source: Option<ExternalSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_version: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -302,11 +304,12 @@ pub(crate) fn run_status(
             .find(id)
             .ok_or_else(|| CatalogError::ToolNotFound(id.clone()))?;
         let external = workspace.detect_external_tool(spec);
-        let status = evaluate_tool_status_with_external(
+        let status = evaluate_tool_status_with_external_and_local(
             spec,
             workspace.installed(),
             external.as_ref(),
             env.lookup,
+            &GitLocalCommitLookup,
         );
         vec![status_to_dto(spec.id(), status)]
     } else {
@@ -316,11 +319,12 @@ pub(crate) fn run_status(
             .iter()
             .map(|spec| {
                 let external = workspace.detect_external_tool(spec);
-                let status = evaluate_tool_status_with_external(
+                let status = evaluate_tool_status_with_external_and_local(
                     spec,
                     workspace.installed(),
                     external.as_ref(),
                     env.lookup,
+                    &GitLocalCommitLookup,
                 );
                 status_to_dto(spec.id(), status)
             })
@@ -331,24 +335,7 @@ pub(crate) fn run_status(
         write_json_success(env.stdout, "status", &entries).map_err(io_err)?;
     } else {
         for entry in &entries {
-            let detail = match (
-                &entry.installed_sha,
-                &entry.remote_sha,
-                &entry.reason,
-                &entry.external_path,
-                entry.external_source,
-            ) {
-                (Some(local), Some(remote), _, _, _) if local != remote => {
-                    format!("{} -> {}", short_sha(local), short_sha(remote))
-                }
-                (Some(local), _, Some(reason), _, _) => format!("{} ({reason})", short_sha(local)),
-                (Some(local), _, None, _, _) => short_sha(local),
-                (None, _, _, Some(path), Some(source)) => {
-                    format!("{path} ({})", source.as_str())
-                }
-                (None, _, Some(reason), _, _) => reason.clone(),
-                _ => "-".to_owned(),
-            };
+            let detail = format_status_detail(entry);
             writeln!(env.stdout, "{:<24} {:<18} {detail}", entry.id, entry.status)
                 .map_err(io_err)?;
         }
@@ -411,6 +398,46 @@ pub(crate) fn run_doctor(
     Ok(())
 }
 
+fn format_status_detail(entry: &ToolStatusDto) -> String {
+    if let (Some(path), Some(source)) = (&entry.external_path, entry.external_source) {
+        return match (
+            &entry.installed_sha,
+            &entry.remote_sha,
+            &entry.reason,
+            entry.external_version,
+        ) {
+            (Some(local), Some(remote), _, _) if local != remote => {
+                format!(
+                    "{} -> {} (update_available, {}) {path}",
+                    short_sha(local),
+                    short_sha(remote),
+                    source.as_str()
+                )
+            }
+            (Some(local), _, Some(reason), _) => {
+                format!(
+                    "{} (check_failed: {reason}, {}) {path}",
+                    short_sha(local),
+                    source.as_str()
+                )
+            }
+            (Some(local), _, None, Some(ver)) => {
+                format!("{} ({ver}, {}) {path}", short_sha(local), source.as_str())
+            }
+            _ => format!("{path} ({})", source.as_str()),
+        };
+    }
+    match (&entry.installed_sha, &entry.remote_sha, &entry.reason) {
+        (Some(local), Some(remote), _) if local != remote => {
+            format!("{} -> {}", short_sha(local), short_sha(remote))
+        }
+        (Some(local), _, Some(reason)) => format!("{} ({reason})", short_sha(local)),
+        (Some(local), _, None) => short_sha(local),
+        (None, _, Some(reason)) => reason.clone(),
+        _ => "-".to_owned(),
+    }
+}
+
 fn status_to_dto(id: &str, status: ToolStatus) -> ToolStatusDto {
     match status {
         ToolStatus::NotInstalled => ToolStatusDto {
@@ -421,16 +448,36 @@ fn status_to_dto(id: &str, status: ToolStatus) -> ToolStatusDto {
             reason: None,
             external_path: None,
             external_source: None,
+            external_version: None,
         },
-        ToolStatus::External { path, source } => ToolStatusDto {
-            id: id.to_owned(),
-            status: "external",
-            installed_sha: None,
-            remote_sha: None,
-            reason: None,
-            external_path: Some(path.display().to_string()),
-            external_source: Some(source),
-        },
+        ToolStatus::External {
+            path,
+            source,
+            version,
+        } => {
+            let external_version = Some(version.as_str());
+            let (installed_sha, remote_sha, reason) = match version {
+                ExternalVersionState::Unknown => (None, None, None),
+                ExternalVersionState::UpToDate { local_sha } => (Some(local_sha), None, None),
+                ExternalVersionState::UpdateAvailable {
+                    local_sha,
+                    remote_sha,
+                } => (Some(local_sha), Some(remote_sha), None),
+                ExternalVersionState::CheckFailed { local_sha, reason } => {
+                    (local_sha, None, Some(redact_url_credentials(&reason)))
+                }
+            };
+            ToolStatusDto {
+                id: id.to_owned(),
+                status: "external",
+                installed_sha,
+                remote_sha,
+                reason,
+                external_path: Some(path.display().to_string()),
+                external_source: Some(source),
+                external_version,
+            }
+        }
         ToolStatus::UpToDate { commit_sha } => ToolStatusDto {
             id: id.to_owned(),
             status: "up_to_date",
@@ -439,6 +486,7 @@ fn status_to_dto(id: &str, status: ToolStatus) -> ToolStatusDto {
             reason: None,
             external_path: None,
             external_source: None,
+            external_version: None,
         },
         ToolStatus::UpdateAvailable {
             installed_sha,
@@ -451,6 +499,7 @@ fn status_to_dto(id: &str, status: ToolStatus) -> ToolStatusDto {
             reason: None,
             external_path: None,
             external_source: None,
+            external_version: None,
         },
         ToolStatus::CheckFailed {
             installed_sha,
@@ -463,6 +512,7 @@ fn status_to_dto(id: &str, status: ToolStatus) -> ToolStatusDto {
             reason: Some(redact_url_credentials(&reason)),
             external_path: None,
             external_source: None,
+            external_version: None,
         },
     }
 }

@@ -3,7 +3,8 @@ use std::path::{Component, Path};
 
 use gpui_kit::Hsla;
 use launcher_catalog::{
-    ExternalInstallation, ExternalSource, InstalledState, ToolKind, ToolSpec, ToolStatus,
+    ExternalInstallation, ExternalSource, ExternalVersionState, InstalledState, ToolKind, ToolSpec,
+    ToolStatus,
 };
 use launcher_self_update::{UpToDateChannel, UpdateChannel};
 
@@ -199,11 +200,9 @@ pub enum ToolBadgeKind {
 impl ToolBadgeKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::UpToDate => "GÜNCEL",
-            Self::UpdateAvailable => "GÜNCELLEME VAR",
-            Self::External => "HARİCİ",
+            Self::UpToDate | Self::UpdateAvailable | Self::External => "YÜKLÜ",
             Self::Building => "DERLENİYOR",
-            Self::NotInstalled => "KURULU DEĞİL",
+            Self::NotInstalled => "YÜKLÜ DEĞİL",
             Self::MissingPrereq => "ÖNKOŞUL EKSİK",
             Self::Error => "HATA",
         }
@@ -270,6 +269,64 @@ impl ToolRuntime {
         }
     }
 
+    pub fn badge_color(&self, palette: &ThemePalette) -> Hsla {
+        match self.badge() {
+            ToolBadgeKind::External => match &self.status {
+                ToolStatus::External {
+                    version: ExternalVersionState::UpToDate { .. },
+                    ..
+                } => palette.status_success,
+                ToolStatus::External {
+                    version: ExternalVersionState::UpdateAvailable { .. },
+                    ..
+                } => palette.status_warning,
+                _ => palette.status_info,
+            },
+            other => other.color(palette),
+        }
+    }
+
+    pub fn badge_tooltip(&self) -> String {
+        if self.building {
+            return self
+                .stage_line
+                .clone()
+                .unwrap_or_else(|| "Kurulum veya güncelleme sürüyor…".to_owned());
+        }
+        if let Some(err) = &self.last_error {
+            return err.clone();
+        }
+        if let Some(missing) = &self.missing_prereq {
+            return format!("Eksik önkoşul: {missing}");
+        }
+        match &self.status {
+            ToolStatus::UpToDate { commit_sha } => {
+                format!("Yüklü ve güncel ({})", short_sha(commit_sha))
+            }
+            ToolStatus::UpdateAvailable {
+                installed_sha,
+                remote_sha,
+            } => format!(
+                "Yüklü, güncelleme var ({} → {})",
+                short_sha(installed_sha),
+                short_sha(remote_sha)
+            ),
+            ToolStatus::External {
+                path,
+                source,
+                version,
+            } => external_badge_tooltip(path, *source, version),
+            ToolStatus::CheckFailed {
+                installed_sha: Some(sha),
+                reason,
+            } => format!("Sürüm kontrolü başarısız ({} · {reason})", short_sha(sha)),
+            ToolStatus::CheckFailed { reason, .. } => {
+                format!("Sürüm kontrolü başarısız ({reason})")
+            }
+            ToolStatus::NotInstalled => "Bu bilgisayarda yüklü değil".to_owned(),
+        }
+    }
+
     pub fn is_installed(&self) -> bool {
         matches!(
             self.status,
@@ -324,9 +381,42 @@ impl ToolRuntime {
                 installed_sha: Some(sha),
                 ..
             } => short_sha(sha),
-            ToolStatus::External { .. } => "Harici".to_owned(),
+            ToolStatus::External { version, .. } => match version {
+                ExternalVersionState::UpToDate { local_sha } => short_sha(local_sha),
+                ExternalVersionState::UpdateAvailable {
+                    local_sha,
+                    remote_sha,
+                } => format!("{} → {}", short_sha(local_sha), short_sha(remote_sha)),
+                ExternalVersionState::CheckFailed {
+                    local_sha: Some(sha),
+                    ..
+                } => short_sha(sha),
+                ExternalVersionState::Unknown | ExternalVersionState::CheckFailed { .. } => {
+                    "Yüklü".to_owned()
+                }
+            },
             ToolStatus::NotInstalled | ToolStatus::CheckFailed { .. } => "–".to_owned(),
         }
+    }
+
+    pub fn has_external_update(&self) -> bool {
+        matches!(
+            self.status,
+            ToolStatus::External {
+                version: ExternalVersionState::UpdateAvailable { .. },
+                ..
+            }
+        )
+    }
+
+    pub fn has_external_up_to_date(&self) -> bool {
+        matches!(
+            self.status,
+            ToolStatus::External {
+                version: ExternalVersionState::UpToDate { .. },
+                ..
+            }
+        )
     }
 
     pub fn card_commit_line(&self, _spec: &ToolSpec) -> (String, bool) {
@@ -349,21 +439,131 @@ impl ToolRuntime {
             ToolStatus::UpdateAvailable { remote_sha, .. } => {
                 (format!("Yeni  ·  {}", short_sha(remote_sha)), true)
             }
-            ToolStatus::External { path, source } => (
-                format!(
-                    "{}  ·  {}",
-                    external_source_label(*source),
-                    short_display_path(path)
+            ToolStatus::External {
+                path,
+                source,
+                version,
+            } => match version {
+                ExternalVersionState::UpToDate { local_sha } => (
+                    format!(
+                        "{}  ·  {}",
+                        external_source_label(*source),
+                        short_sha(local_sha)
+                    ),
+                    false,
                 ),
-                false,
-            ),
+                ExternalVersionState::UpdateAvailable { remote_sha, .. } => {
+                    (format!("Yeni  ·  {}", short_sha(remote_sha)), true)
+                }
+                ExternalVersionState::Unknown | ExternalVersionState::CheckFailed { .. } => (
+                    format!(
+                        "{}  ·  {}",
+                        external_source_label(*source),
+                        short_display_path(path)
+                    ),
+                    false,
+                ),
+            },
             ToolStatus::CheckFailed {
                 installed_sha: Some(sha),
                 ..
             } => (format!("Mevcut  ·  {}", short_sha(sha)), false),
             ToolStatus::NotInstalled | ToolStatus::CheckFailed { .. } => {
-                ("Kurulu değil".to_owned(), false)
+                ("Yüklü değil".to_owned(), false)
             }
+        }
+    }
+
+    pub fn menu_detail_lines(&self, spec: &ToolSpec) -> Vec<String> {
+        let mut lines = Vec::with_capacity(3);
+        let status_line = if self.building {
+            let stage = self.stage_line.as_deref().unwrap_or("İşlem sürüyor…");
+            format!("Durum: {stage}")
+        } else if let Some(missing) = &self.missing_prereq {
+            format!("Önkoşul eksik: {missing}")
+        } else {
+            match &self.status {
+                ToolStatus::UpToDate { commit_sha } => {
+                    format!("Yüklü  ·  {}", short_sha(commit_sha))
+                }
+                ToolStatus::UpdateAvailable {
+                    installed_sha,
+                    remote_sha,
+                } => format!(
+                    "Güncelleme var  ·  {} → {}",
+                    short_sha(installed_sha),
+                    short_sha(remote_sha)
+                ),
+                ToolStatus::External {
+                    source, version, ..
+                } => match version {
+                    ExternalVersionState::UpToDate { local_sha } => format!(
+                        "Yüklü  ·  {}  ·  {}",
+                        external_source_label(*source),
+                        short_sha(local_sha)
+                    ),
+                    ExternalVersionState::UpdateAvailable {
+                        local_sha,
+                        remote_sha,
+                    } => format!(
+                        "Güncelleme var  ·  {} → {}",
+                        short_sha(local_sha),
+                        short_sha(remote_sha)
+                    ),
+                    ExternalVersionState::CheckFailed { .. } => format!(
+                        "Yüklü  ·  {} (kontrol başarısız)",
+                        external_source_label(*source)
+                    ),
+                    ExternalVersionState::Unknown => {
+                        format!("Yüklü  ·  {}", external_source_label(*source))
+                    }
+                },
+                ToolStatus::CheckFailed {
+                    installed_sha: Some(sha),
+                    ..
+                } => format!("Yüklü  ·  {} (kontrol başarısız)", short_sha(sha)),
+                ToolStatus::CheckFailed { .. } => "Kontrol başarısız".to_owned(),
+                ToolStatus::NotInstalled => "Yüklü değil".to_owned(),
+            }
+        };
+        lines.push(status_line);
+
+        if let ToolStatus::External { path, .. } = &self.status {
+            lines.push(short_display_path(path));
+        }
+
+        lines.push(format!("{} ({})", spec.repo(), spec.branch()));
+        lines
+    }
+}
+
+fn external_badge_tooltip(
+    path: &Path,
+    source: ExternalSource,
+    version: &ExternalVersionState,
+) -> String {
+    let source_label = external_source_label(source);
+    let display_path = short_display_path(path);
+    match version {
+        ExternalVersionState::UpToDate { local_sha } => {
+            format!(
+                "Yüklü ve güncel ({} · {source_label} · {display_path})",
+                short_sha(local_sha)
+            )
+        }
+        ExternalVersionState::UpdateAvailable {
+            local_sha,
+            remote_sha,
+        } => format!(
+            "Yüklü, güncelleme var ({} → {} · {source_label})",
+            short_sha(local_sha),
+            short_sha(remote_sha)
+        ),
+        ExternalVersionState::CheckFailed { reason, .. } => {
+            format!("Yüklü, sürüm kontrolü başarısız ({reason})")
+        }
+        ExternalVersionState::Unknown => {
+            format!("Yüklü, sürüm doğrulanamadı ({source_label} · {display_path})")
         }
     }
 }
@@ -598,8 +798,8 @@ mod tests {
     use crate::theme::ThemePalette;
     use crate::widgets::ButtonKind;
     use launcher_catalog::{
-        Catalog, ExternalInstallation, ExternalSource, InstalledRecord, InstalledState, ToolKind,
-        ToolStatus,
+        Catalog, ExternalInstallation, ExternalSource, ExternalVersionState, InstalledRecord,
+        InstalledState, ToolKind, ToolStatus,
     };
     use launcher_self_update::{ReleaseFallbackReason, UpToDateChannel, UpdateChannel};
     use std::collections::BTreeMap;
@@ -737,13 +937,14 @@ mod tests {
             status: ToolStatus::External {
                 path: PathBuf::from("/Users/dev/projects/dev-workflow/kb"),
                 source: ExternalSource::DiscoveryDir,
+                version: ExternalVersionState::Unknown,
             },
             ..ToolRuntime::default()
         };
 
         assert_eq!(rt.badge(), ToolBadgeKind::External);
-        assert_eq!(rt.badge().label(), "HARİCİ");
-        assert_eq!(rt.badge().color(&palette), palette.status_info);
+        assert_eq!(rt.badge().label(), "YÜKLÜ");
+        assert_eq!(rt.badge_color(&palette), palette.status_info);
         assert_eq!(rt.badge().action_button_kind(), ButtonKind::Inset);
         assert!(rt.is_installed());
         assert!(!rt.has_update());
@@ -751,7 +952,86 @@ mod tests {
         assert!(!rt.matches_filter(ToolFilter::Missing));
         assert!(!rt.matches_filter(ToolFilter::Updates));
         assert_eq!(rt.primary_action_label(ToolKind::CargoBin), "Yönetime Al");
-        assert_eq!(rt.commit_summary(), "Harici");
+        assert_eq!(rt.commit_summary(), "Yüklü");
+        assert_eq!(
+            rt.badge_tooltip(),
+            "Yüklü, sürüm doğrulanamadı (Klasör · …/dev-workflow/kb)"
+        );
+
+        let ext_up_to_date = ToolRuntime {
+            status: ToolStatus::External {
+                path: PathBuf::from("/Users/dev/dsh-bridge"),
+                source: ExternalSource::DiscoveryDir,
+                version: ExternalVersionState::UpToDate {
+                    local_sha: SHA_OLD.to_owned(),
+                },
+            },
+            ..ToolRuntime::default()
+        };
+        assert_eq!(ext_up_to_date.badge().label(), "YÜKLÜ");
+        assert_eq!(ext_up_to_date.badge_color(&palette), palette.status_success);
+        assert!(!ext_up_to_date.has_update());
+        assert_eq!(ext_up_to_date.commit_summary(), "8c12e04");
+        assert!(ext_up_to_date.badge_tooltip().contains("Yüklü ve güncel"));
+
+        let ext_outdated = ToolRuntime {
+            status: ToolStatus::External {
+                path: PathBuf::from("/Users/dev/dsh-bridge"),
+                source: ExternalSource::DiscoveryDir,
+                version: ExternalVersionState::UpdateAvailable {
+                    local_sha: SHA_OLD.to_owned(),
+                    remote_sha: SHA_NEW.to_owned(),
+                },
+            },
+            ..ToolRuntime::default()
+        };
+        assert_eq!(ext_outdated.badge().label(), "YÜKLÜ");
+        assert_eq!(ext_outdated.badge_color(&palette), palette.status_warning);
+        assert!(!ext_outdated.has_update());
+        assert!(ext_outdated.has_external_update());
+        assert_eq!(ext_outdated.commit_summary(), "8c12e04 → d91b7a2");
+        assert!(
+            ext_outdated
+                .badge_tooltip()
+                .contains("Yüklü, güncelleme var")
+        );
+    }
+
+    #[test]
+    fn menu_detail_lines_describe_status_source_and_repo() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let kb = catalog.find("kb").expect("kb exists");
+
+        let external = ToolRuntime {
+            status: ToolStatus::External {
+                path: PathBuf::from("/Users/dev/.cargo/bin/kb"),
+                source: ExternalSource::SystemBinary,
+                version: ExternalVersionState::Unknown,
+            },
+            ..ToolRuntime::default()
+        };
+        assert_eq!(
+            external.menu_detail_lines(kb),
+            vec![
+                "Yüklü  ·  Sistem".to_owned(),
+                "…/bin/kb".to_owned(),
+                format!("{} ({})", kb.repo(), kb.branch()),
+            ]
+        );
+
+        let missing = ToolRuntime::default();
+        assert_eq!(missing.badge().label(), "YÜKLÜ DEĞİL");
+        assert_eq!(
+            missing.card_commit_line(kb),
+            ("Yüklü değil".to_owned(), false)
+        );
+        assert_eq!(
+            missing.menu_detail_lines(kb),
+            vec![
+                "Yüklü değil".to_owned(),
+                format!("{} ({})", kb.repo(), kb.branch()),
+            ]
+        );
     }
 
     #[test]
@@ -786,6 +1066,7 @@ mod tests {
                 status: ToolStatus::External {
                     path: PathBuf::from(path),
                     source,
+                    version: ExternalVersionState::Unknown,
                 },
                 ..ToolRuntime::default()
             };
@@ -837,6 +1118,7 @@ mod tests {
             ToolStatus::External {
                 path: PathBuf::from("/tmp/notion-page"),
                 source: ExternalSource::DiscoveryDir,
+                version: ExternalVersionState::Unknown,
             }
         );
         assert_eq!(

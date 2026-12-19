@@ -5,8 +5,8 @@ use crate::app::LauncherApp;
 use crate::state::{ToolBadgeKind, ToolRuntime, display_description, tool_kind_label};
 use crate::theme::ThemePalette;
 use crate::widgets::{
-    ButtonKind, action_button_sized, indeterminate_bar, industrial_switch, status_badge,
-    tool_icon_badge,
+    ButtonKind, action_button_sized, indeterminate_bar, industrial_switch,
+    status_badge_with_tooltip, tool_icon_badge, tool_more_menu,
 };
 
 pub fn render_tools_grid(
@@ -90,7 +90,7 @@ fn render_tool_card(
 ) -> Div {
     let runtime = app.runtime_for(spec.id());
     let badge_kind = runtime.badge();
-    let badge_color = badge_kind.color(palette);
+    let badge_color = runtime.badge_color(palette);
     let action_kind = badge_kind.action_button_kind();
     let auto_update = app.settings().is_auto_update(spec.id());
     let (commit_text, highlight_commit) = runtime.card_commit_line(spec);
@@ -106,6 +106,8 @@ fn render_tool_card(
         palette.accent_text
     } else if highlight_commit {
         palette.status_warning
+    } else if runtime.has_external_up_to_date() {
+        palette.status_success
     } else if badge_kind == ToolBadgeKind::External {
         palette.status_info
     } else if runtime.is_installed() {
@@ -116,11 +118,10 @@ fn render_tool_card(
 
     let id_toggle = spec.id().to_owned();
     let id_action = spec.id().to_owned();
-    let id_log = spec.id().to_owned();
     let id_cancel = spec.id().to_owned();
     let e_toggle = cx.entity().clone();
     let e_action = cx.entity().clone();
-    let e_log = cx.entity().clone();
+    let e_menu = cx.entity().clone();
     let e_cancel = cx.entity().clone();
 
     let header = div()
@@ -188,17 +189,19 @@ fn render_tool_card(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .child(status_badge(badge_kind.label(), badge_color, palette))
-                        .child(action_button_sized(
-                            gpui_kit::ElementId::Name(format!("card-more-{}", spec.id()).into()),
-                            "···",
-                            ButtonKind::Inset,
-                            Some(30.0),
-                            24.0,
+                        .child(status_badge_with_tooltip(
+                            gpui_kit::ElementId::Name(format!("card-badge-{}", spec.id()).into()),
+                            badge_kind.label(),
+                            runtime.badge_tooltip(),
+                            badge_color,
                             palette,
-                            move |_, cx| {
-                                e_log.update(cx, |this, cx| this.open_log_for_tool(&id_log, cx));
-                            },
+                        ))
+                        .child(tool_more_menu(
+                            gpui_kit::ElementId::Name(format!("card-more-{}", spec.id()).into()),
+                            spec,
+                            runtime,
+                            e_menu,
+                            24.0,
                         )),
                 )
                 .child(

@@ -309,8 +309,11 @@ pub fn apply_to_gpui_theme(palette: &ThemePalette, cx: &mut App) {
         let primary_fg =
             Some(format_hex_color(if palette.is_dark { 0x0B0C10 } else { 0xF2F1EE }).into());
         let accent = Some(format_hex_color(palette.accent_fill_hex).into());
-        target.colors.background = bg;
-        target.colors.foreground = fg;
+        target.colors.background = bg.clone();
+        target.colors.foreground = fg.clone();
+        target.colors.popover =
+            Some(format_hex_color(if palette.is_dark { 0x13151B } else { 0xFFFFFF }).into());
+        target.colors.popover_foreground = fg.clone();
         target.colors.muted = muted;
         target.colors.muted_foreground = muted_fg;
         target.colors.border = border;
@@ -321,6 +324,8 @@ pub fn apply_to_gpui_theme(palette: &ThemePalette, cx: &mut App) {
 
         theme.colors.background = palette.surface_canvas;
         theme.colors.foreground = palette.text_primary;
+        theme.colors.popover = palette.surface_card;
+        theme.colors.popover_foreground = palette.text_primary;
         theme.colors.muted = palette.surface_inset;
         theme.colors.muted_foreground = palette.text_secondary;
         theme.colors.border = palette.border_subtle;
