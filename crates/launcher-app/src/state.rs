@@ -228,6 +228,76 @@ impl ToolBadgeKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadgeDetailTone {
+    Neutral,
+    Muted,
+    Success,
+    Warning,
+    Error,
+    Info,
+    Accent,
+}
+
+impl BadgeDetailTone {
+    pub fn color(self, palette: &ThemePalette) -> Hsla {
+        match self {
+            Self::Neutral => palette.text_primary,
+            Self::Muted => palette.text_secondary,
+            Self::Success => palette.status_success,
+            Self::Warning => palette.status_warning,
+            Self::Error => palette.status_error,
+            Self::Info => palette.status_info,
+            Self::Accent => palette.accent_text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadgeDetailRow {
+    pub label: &'static str,
+    pub value: String,
+    pub monospace: bool,
+    pub tone: BadgeDetailTone,
+}
+
+impl BadgeDetailRow {
+    fn plain(label: &'static str, value: impl Into<String>, tone: BadgeDetailTone) -> Self {
+        Self {
+            label,
+            value: value.into(),
+            monospace: false,
+            tone,
+        }
+    }
+
+    fn mono(label: &'static str, value: impl Into<String>, tone: BadgeDetailTone) -> Self {
+        Self {
+            label,
+            value: value.into(),
+            monospace: true,
+            tone,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadgeDetail {
+    pub title: String,
+    pub rows: Vec<BadgeDetailRow>,
+    pub hint: Option<String>,
+}
+
+impl BadgeDetail {
+    fn new(title: impl Into<String>, rows: Vec<BadgeDetailRow>, hint: Option<String>) -> Self {
+        Self {
+            title: title.into(),
+            rows,
+            hint,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolRuntime {
     pub status: ToolStatus,
@@ -286,44 +356,65 @@ impl ToolRuntime {
         }
     }
 
-    pub fn badge_tooltip(&self) -> String {
+    pub fn badge_detail(&self, spec: &ToolSpec) -> BadgeDetail {
         if self.building {
-            return self
-                .stage_line
-                .clone()
-                .unwrap_or_else(|| "Kurulum veya güncelleme sürüyor…".to_owned());
+            return self.building_badge_detail();
         }
         if let Some(err) = &self.last_error {
-            return err.clone();
+            return error_badge_detail("İşlem başarısız", err);
         }
         if let Some(missing) = &self.missing_prereq {
-            return format!("Eksik önkoşul: {missing}");
+            return missing_prereq_badge_detail(missing);
         }
+        self.status_badge_detail(spec)
+    }
+
+    fn building_badge_detail(&self) -> BadgeDetail {
+        let stage = self
+            .stage_line
+            .clone()
+            .unwrap_or_else(|| "Kurulum veya güncelleme sürüyor…".to_owned());
+        let mut rows = vec![BadgeDetailRow::mono(
+            "Aşama",
+            stage,
+            BadgeDetailTone::Accent,
+        )];
+        if let ToolStatus::UpdateAvailable { remote_sha, .. } = &self.status {
+            rows.push(BadgeDetailRow::mono(
+                "Hedef",
+                short_sha(remote_sha),
+                BadgeDetailTone::Neutral,
+            ));
+        }
+        rows.push(BadgeDetailRow::plain(
+            "Süre",
+            "Toplam boyut bilinmiyor",
+            BadgeDetailTone::Muted,
+        ));
+        BadgeDetail::new(
+            "İşlem sürüyor",
+            rows,
+            Some("Çıktıyı görmek için “Logu Gör” düğmesini kullan.".to_owned()),
+        )
+    }
+
+    fn status_badge_detail(&self, spec: &ToolSpec) -> BadgeDetail {
         match &self.status {
-            ToolStatus::UpToDate { commit_sha } => {
-                format!("Yüklü ve güncel ({})", short_sha(commit_sha))
-            }
+            ToolStatus::UpToDate { commit_sha } => up_to_date_badge_detail(commit_sha),
             ToolStatus::UpdateAvailable {
                 installed_sha,
                 remote_sha,
-            } => format!(
-                "Yüklü, güncelleme var ({} → {})",
-                short_sha(installed_sha),
-                short_sha(remote_sha)
-            ),
+            } => update_available_badge_detail(installed_sha, remote_sha, spec.branch()),
             ToolStatus::External {
                 path,
                 source,
                 version,
-            } => external_badge_tooltip(path, *source, version),
+            } => external_badge_detail(path, *source, version),
             ToolStatus::CheckFailed {
-                installed_sha: Some(sha),
+                installed_sha,
                 reason,
-            } => format!("Sürüm kontrolü başarısız ({} · {reason})", short_sha(sha)),
-            ToolStatus::CheckFailed { reason, .. } => {
-                format!("Sürüm kontrolü başarısız ({reason})")
-            }
-            ToolStatus::NotInstalled => "Bu bilgisayarda yüklü değil".to_owned(),
+            } => check_failed_badge_detail(installed_sha.as_deref(), reason),
+            ToolStatus::NotInstalled => not_installed_badge_detail(spec),
         }
     }
 
@@ -537,35 +628,164 @@ impl ToolRuntime {
     }
 }
 
-fn external_badge_tooltip(
+fn error_badge_detail(title: &str, message: &str) -> BadgeDetail {
+    BadgeDetail::new(
+        title,
+        vec![BadgeDetailRow::mono(
+            "Hata",
+            message,
+            BadgeDetailTone::Error,
+        )],
+        Some("Ayrıntı için “Logu Gör” veya “Yeniden Dene”.".to_owned()),
+    )
+}
+
+fn missing_prereq_badge_detail(missing: &str) -> BadgeDetail {
+    BadgeDetail::new(
+        "Önkoşul eksik",
+        vec![
+            BadgeDetailRow::mono("Eksik", missing, BadgeDetailTone::Error),
+            BadgeDetailRow::plain("Neden", "PATH içinde bulunamadı", BadgeDetailTone::Muted),
+        ],
+        Some(format!(
+            "{missing} kurduktan sonra “Yeniden Tara” düğmesini kullan."
+        )),
+    )
+}
+
+fn up_to_date_badge_detail(commit_sha: &str) -> BadgeDetail {
+    BadgeDetail::new(
+        "Yüklü ve güncel",
+        vec![
+            BadgeDetailRow::plain("Kaynak", "dev-launcher", BadgeDetailTone::Neutral),
+            BadgeDetailRow::mono("Sürüm", short_sha(commit_sha), BadgeDetailTone::Success),
+            BadgeDetailRow::plain("Kontrol", "Uzak dal ile eşleşiyor", BadgeDetailTone::Muted),
+        ],
+        None,
+    )
+}
+
+fn update_available_badge_detail(
+    installed_sha: &str,
+    remote_sha: &str,
+    branch: &str,
+) -> BadgeDetail {
+    BadgeDetail::new(
+        "Güncelleme var",
+        vec![
+            BadgeDetailRow::mono("Mevcut", short_sha(installed_sha), BadgeDetailTone::Neutral),
+            BadgeDetailRow::mono("Yeni", short_sha(remote_sha), BadgeDetailTone::Warning),
+            BadgeDetailRow::plain(
+                "Kaynak",
+                format!("dev-launcher · {branch}"),
+                BadgeDetailTone::Muted,
+            ),
+        ],
+        Some("Güncellemek için karttaki “Güncelle” düğmesini kullan.".to_owned()),
+    )
+}
+
+fn check_failed_badge_detail(installed_sha: Option<&str>, reason: &str) -> BadgeDetail {
+    let mut rows = Vec::with_capacity(2);
+    if let Some(sha) = installed_sha {
+        rows.push(BadgeDetailRow::mono(
+            "Mevcut",
+            short_sha(sha),
+            BadgeDetailTone::Neutral,
+        ));
+    }
+    rows.push(BadgeDetailRow::mono("Hata", reason, BadgeDetailTone::Error));
+    BadgeDetail::new(
+        "Sürüm kontrolü başarısız",
+        rows,
+        Some("Ayrıntı için “Logu Gör” veya “Yeniden Dene”.".to_owned()),
+    )
+}
+
+fn not_installed_badge_detail(spec: &ToolSpec) -> BadgeDetail {
+    BadgeDetail::new(
+        "Bu bilgisayarda yüklü değil",
+        vec![
+            BadgeDetailRow::mono("Repo", spec.repo(), BadgeDetailTone::Neutral),
+            BadgeDetailRow::mono("Tür", tool_kind_label(spec.kind()), BadgeDetailTone::Muted),
+        ],
+        Some("İndirip bağlamak için “Kur” düğmesini kullan.".to_owned()),
+    )
+}
+
+fn external_badge_detail(
     path: &Path,
     source: ExternalSource,
     version: &ExternalVersionState,
-) -> String {
+) -> BadgeDetail {
     let source_label = external_source_label(source);
     let display_path = short_display_path(path);
+    let manage_hint = Some("Yönetmek için “Yönetime Al” düğmesini kullan.".to_owned());
     match version {
-        ExternalVersionState::UpToDate { local_sha } => {
-            format!(
-                "Yüklü ve güncel ({} · {source_label} · {display_path})",
-                short_sha(local_sha)
-            )
-        }
+        ExternalVersionState::UpToDate { local_sha } => BadgeDetail::new(
+            "Yüklü ve güncel",
+            vec![
+                BadgeDetailRow::plain("Kaynak", source_label, BadgeDetailTone::Neutral),
+                BadgeDetailRow::mono("Sürüm", short_sha(local_sha), BadgeDetailTone::Success),
+                BadgeDetailRow::mono("Konum", display_path, BadgeDetailTone::Muted),
+            ],
+            manage_hint,
+        ),
         ExternalVersionState::UpdateAvailable {
             local_sha,
             remote_sha,
-        } => format!(
-            "Yüklü, güncelleme var ({} → {} · {source_label})",
-            short_sha(local_sha),
-            short_sha(remote_sha)
+        } => BadgeDetail::new(
+            "Güncelleme var",
+            vec![
+                BadgeDetailRow::mono("Mevcut", short_sha(local_sha), BadgeDetailTone::Neutral),
+                BadgeDetailRow::mono("Yeni", short_sha(remote_sha), BadgeDetailTone::Warning),
+                BadgeDetailRow::plain("Kaynak", source_label, BadgeDetailTone::Muted),
+            ],
+            Some("Güncellemek için “Yönetime Al” düğmesini kullan.".to_owned()),
         ),
-        ExternalVersionState::CheckFailed { reason, .. } => {
-            format!("Yüklü, sürüm kontrolü başarısız ({reason})")
+        ExternalVersionState::CheckFailed { local_sha, reason } => {
+            external_check_failed_detail(source_label, local_sha.as_deref(), reason)
         }
-        ExternalVersionState::Unknown => {
-            format!("Yüklü, sürüm doğrulanamadı ({source_label} · {display_path})")
-        }
+        ExternalVersionState::Unknown => BadgeDetail::new(
+            "Yüklü · Sürüm doğrulanamadı",
+            vec![
+                BadgeDetailRow::plain("Kaynak", source_label, BadgeDetailTone::Neutral),
+                BadgeDetailRow::mono("Konum", display_path, BadgeDetailTone::Info),
+                BadgeDetailRow::plain(
+                    "Not",
+                    "Uzak sürümle karşılaştırılamadı",
+                    BadgeDetailTone::Muted,
+                ),
+            ],
+            manage_hint,
+        ),
     }
+}
+
+fn external_check_failed_detail(
+    source_label: &str,
+    local_sha: Option<&str>,
+    reason: &str,
+) -> BadgeDetail {
+    let mut rows = Vec::with_capacity(3);
+    if let Some(sha) = local_sha {
+        rows.push(BadgeDetailRow::mono(
+            "Mevcut",
+            short_sha(sha),
+            BadgeDetailTone::Neutral,
+        ));
+    }
+    rows.push(BadgeDetailRow::plain(
+        "Kaynak",
+        source_label,
+        BadgeDetailTone::Muted,
+    ));
+    rows.push(BadgeDetailRow::mono("Hata", reason, BadgeDetailTone::Error));
+    BadgeDetail::new(
+        "Sürüm kontrolü başarısız",
+        rows,
+        Some("Ayrıntı için “Logu Gör” veya “Yeniden Dene”.".to_owned()),
+    )
 }
 
 pub fn external_source_label(source: ExternalSource) -> &'static str {
@@ -932,6 +1152,8 @@ mod tests {
 
     #[test]
     fn external_tool_badge_filters_and_action_match_contract() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let kb = catalog.find("kb").expect("kb exists");
         let palette = ThemePalette::resolve(launcher_catalog::ThemePreference::Dark, "blue", true);
         let rt = ToolRuntime {
             status: ToolStatus::External {
@@ -953,10 +1175,13 @@ mod tests {
         assert!(!rt.matches_filter(ToolFilter::Updates));
         assert_eq!(rt.primary_action_label(ToolKind::CargoBin), "Yönetime Al");
         assert_eq!(rt.commit_summary(), "Yüklü");
-        assert_eq!(
-            rt.badge_tooltip(),
-            "Yüklü, sürüm doğrulanamadı (Klasör · …/dev-workflow/kb)"
-        );
+        let detail = rt.badge_detail(kb);
+        assert_eq!(detail.title, "Yüklü · Sürüm doğrulanamadı");
+        assert_eq!(detail.rows[0].label, "Kaynak");
+        assert_eq!(detail.rows[0].value, "Klasör");
+        assert_eq!(detail.rows[1].label, "Konum");
+        assert_eq!(detail.rows[1].value, "…/dev-workflow/kb");
+        assert!(detail.hint.is_some());
 
         let ext_up_to_date = ToolRuntime {
             status: ToolStatus::External {
@@ -972,7 +1197,7 @@ mod tests {
         assert_eq!(ext_up_to_date.badge_color(&palette), palette.status_success);
         assert!(!ext_up_to_date.has_update());
         assert_eq!(ext_up_to_date.commit_summary(), "8c12e04");
-        assert!(ext_up_to_date.badge_tooltip().contains("Yüklü ve güncel"));
+        assert_eq!(ext_up_to_date.badge_detail(kb).title, "Yüklü ve güncel");
 
         let ext_outdated = ToolRuntime {
             status: ToolStatus::External {
@@ -990,11 +1215,50 @@ mod tests {
         assert!(!ext_outdated.has_update());
         assert!(ext_outdated.has_external_update());
         assert_eq!(ext_outdated.commit_summary(), "8c12e04 → d91b7a2");
-        assert!(
-            ext_outdated
-                .badge_tooltip()
-                .contains("Yüklü, güncelleme var")
-        );
+        let outdated_detail = ext_outdated.badge_detail(kb);
+        assert_eq!(outdated_detail.title, "Güncelleme var");
+        assert_eq!(outdated_detail.rows[0].value, "8c12e04");
+        assert_eq!(outdated_detail.rows[1].value, "d91b7a2");
+    }
+
+    #[test]
+    fn badge_detail_covers_building_missing_prereq_and_error_states() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let spec = catalog.find("dsh-bridge").expect("dsh-bridge exists");
+
+        let building = ToolRuntime {
+            status: ToolStatus::UpdateAvailable {
+                installed_sha: SHA_OLD.to_owned(),
+                remote_sha: SHA_NEW.to_owned(),
+            },
+            building: true,
+            stage_line: Some("cargo install --locked".to_owned()),
+            ..ToolRuntime::default()
+        };
+        let b = building.badge_detail(spec);
+        assert_eq!(b.title, "İşlem sürüyor");
+        assert_eq!(b.rows[0].value, "cargo install --locked");
+        assert_eq!(b.rows[1].value, "d91b7a2");
+
+        let prereq = ToolRuntime {
+            missing_prereq: Some("dsh".to_owned()),
+            ..ToolRuntime::default()
+        };
+        let p = prereq.badge_detail(spec);
+        assert_eq!(p.title, "Önkoşul eksik");
+        assert_eq!(p.rows[0].value, "dsh");
+
+        let check_failed = ToolRuntime {
+            status: ToolStatus::CheckFailed {
+                installed_sha: Some(SHA_OLD.to_owned()),
+                reason: "git pull --ff-only kod 128".to_owned(),
+            },
+            ..ToolRuntime::default()
+        };
+        let f = check_failed.badge_detail(spec);
+        assert_eq!(f.title, "Sürüm kontrolü başarısız");
+        assert_eq!(f.rows[0].value, "8c12e04");
+        assert_eq!(f.rows[1].value, "git pull --ff-only kod 128");
     }
 
     #[test]

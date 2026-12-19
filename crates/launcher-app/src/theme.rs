@@ -103,9 +103,11 @@ pub struct ThemePalette {
     pub surface_canvas: Hsla,
     pub surface_card: Hsla,
     pub surface_inset: Hsla,
+    pub surface_popover: Hsla,
     pub surface_log_inner: Hsla,
     pub surface_hover: Hsla,
     pub border_subtle: Hsla,
+    pub border_popover: Hsla,
     pub text_primary: Hsla,
     pub text_secondary: Hsla,
     pub btn_primary_bg: Hsla,
@@ -137,9 +139,11 @@ impl ThemePalette {
                 surface_canvas: rgb(0x0B0C10).into(),
                 surface_card: rgb(0x13151B).into(),
                 surface_inset: rgb(0x191C24).into(),
+                surface_popover: rgb(0x1C202B).into(),
                 surface_log_inner: rgb(0x08090C).into(),
                 surface_hover: rgb(0x1E222C).into(),
                 border_subtle: rgb(0x252834).into(),
+                border_popover: rgb(0x3A4154).into(),
                 text_primary: rgb(0xF2F1EE).into(),
                 text_secondary: rgb(0x989CA8).into(),
                 btn_primary_bg: rgb(0xF2F1EE).into(),
@@ -159,9 +163,11 @@ impl ThemePalette {
                 surface_canvas: rgb(0xEEEDE9).into(),
                 surface_card: rgb(0xFFFFFF).into(),
                 surface_inset: rgb(0xE7E5DF).into(),
+                surface_popover: rgb(0xFFFFFF).into(),
                 surface_log_inner: rgb(0xE7E5DF).into(),
                 surface_hover: rgb(0xF5F4F0).into(),
                 border_subtle: rgb(0xD6D4CE).into(),
+                border_popover: rgb(0xC7C4BC).into(),
                 text_primary: rgb(0x101014).into(),
                 text_secondary: rgb(0x55555F).into(),
                 btn_primary_bg: rgb(0x101014).into(),
@@ -312,7 +318,7 @@ pub fn apply_to_gpui_theme(palette: &ThemePalette, cx: &mut App) {
         target.colors.background = bg.clone();
         target.colors.foreground = fg.clone();
         target.colors.popover =
-            Some(format_hex_color(if palette.is_dark { 0x13151B } else { 0xFFFFFF }).into());
+            Some(format_hex_color(if palette.is_dark { 0x1C202B } else { 0xFFFFFF }).into());
         target.colors.popover_foreground = fg.clone();
         target.colors.muted = muted;
         target.colors.muted_foreground = muted_fg;
@@ -324,7 +330,7 @@ pub fn apply_to_gpui_theme(palette: &ThemePalette, cx: &mut App) {
 
         theme.colors.background = palette.surface_canvas;
         theme.colors.foreground = palette.text_primary;
-        theme.colors.popover = palette.surface_card;
+        theme.colors.popover = palette.surface_popover;
         theme.colors.popover_foreground = palette.text_primary;
         theme.colors.muted = palette.surface_inset;
         theme.colors.muted_foreground = palette.text_secondary;

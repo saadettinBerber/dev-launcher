@@ -5,8 +5,8 @@ use crate::app::LauncherApp;
 use crate::state::{ToolBadgeKind, tool_kind_label};
 use crate::theme::ThemePalette;
 use crate::widgets::{
-    ButtonKind, action_button_sized, indeterminate_bar, industrial_switch,
-    status_badge_with_tooltip, tool_icon_badge, tool_more_menu,
+    BadgePopover, ButtonKind, action_button_sized, indeterminate_bar, industrial_switch,
+    status_badge_popover, tool_icon_badge, tool_more_menu,
 };
 
 pub fn render_tools_table(
@@ -247,11 +247,13 @@ fn render_table_row(
                 .text_color(palette.text_secondary)
                 .child(tool_kind_label(spec.kind())),
         )
-        .child(div().w(px(160.0)).flex().child(status_badge_with_tooltip(
-            gpui_kit::ElementId::Name(format!("tbl-badge-{}", spec.id()).into()),
-            badge_kind.label(),
-            runtime.badge_tooltip(),
-            badge_color,
+        .child(div().w(px(160.0)).flex().child(status_badge_popover(
+            BadgePopover {
+                id: gpui_kit::ElementId::Name(format!("tbl-badge-{}", spec.id()).into()),
+                label: badge_kind.label(),
+                color: badge_color,
+                detail: runtime.badge_detail(spec),
+            },
             palette,
         )))
         .child(

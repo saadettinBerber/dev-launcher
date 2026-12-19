@@ -3,18 +3,20 @@ use std::sync::{Arc, LazyLock};
 
 use gpui_kit::{
     Anchor, AnyElement, App, Div, ElementId, Entity, Hsla, Image, ImageFormat, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, Window,
+    IntoElement, ObjectFit, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
+    StyledImage, Window,
     component::{
+        Selectable,
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
-        tooltip::Tooltip,
+        popover::Popover,
     },
     div, img, px,
 };
 use launcher_catalog::{ToolKind, ToolSpec};
 
 use crate::app::LauncherApp;
-use crate::state::ToolRuntime;
+use crate::state::{BadgeDetail, BadgeDetailRow, ToolRuntime};
 use crate::theme::{ThemePalette, ToolMonogramColors};
 
 static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
@@ -119,17 +121,182 @@ pub fn status_badge(label: &str, color: Hsla, palette: &ThemePalette) -> Div {
         .child(label.to_owned())
 }
 
-pub fn status_badge_with_tooltip(
-    id: impl Into<ElementId>,
-    label: &str,
-    tooltip: String,
+#[derive(IntoElement)]
+struct StatusBadgeTrigger {
+    id: ElementId,
+    label: String,
     color: Hsla,
-    palette: &ThemePalette,
-) -> AnyElement {
-    status_badge(label, color, palette)
-        .id(id.into())
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+    palette: ThemePalette,
+    selected: bool,
+    open: bool,
+}
+
+impl Selectable for StatusBadgeTrigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.selected
+    }
+
+    fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    fn is_open(&self) -> bool {
+        self.open
+    }
+}
+
+impl RenderOnce for StatusBadgeTrigger {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let is_dark = self.palette.is_dark;
+        let hover_bg = self.color.opacity(if is_dark { 0.18 } else { 0.10 });
+        let open_bg = self.color.opacity(if is_dark { 0.24 } else { 0.15 });
+        let bg = if self.open {
+            open_bg
+        } else {
+            self.palette.surface_card
+        };
+        let badge = div()
+            .id(self.id)
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded(px(2.0))
+            .bg(bg)
+            .border_1()
+            .border_color(self.color)
+            .text_size(px(10.0))
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+            .text_color(self.color)
+            .whitespace_nowrap()
+            .hover(move |style| style.bg(hover_bg))
+            .child(self.label);
+
+        if self.open {
+            badge.border_color(self.color).shadow_sm()
+        } else {
+            badge
+        }
+    }
+}
+
+pub struct BadgePopover<'a> {
+    pub id: ElementId,
+    pub label: &'a str,
+    pub color: Hsla,
+    pub detail: BadgeDetail,
+}
+
+pub fn status_badge_popover(props: BadgePopover<'_>, palette: &ThemePalette) -> AnyElement {
+    let trigger_id = ElementId::Name(format!("{}-trigger", props.id).into());
+    let palette_copy = *palette;
+    let color = props.color;
+    let detail = props.detail;
+
+    Popover::new(props.id)
+        .anchor(Anchor::BottomRight)
+        .offset(px(2.0))
+        .arrow(true)
+        .overlay_closable(true)
+        .bg(palette.surface_popover)
+        .border_color(palette.border_popover)
+        .rounded(px(6.0))
+        .trigger(StatusBadgeTrigger {
+            id: trigger_id,
+            label: props.label.to_owned(),
+            color,
+            palette: palette_copy,
+            selected: false,
+            open: false,
+        })
+        .content(move |_, _, _| render_badge_detail_content(&detail, color, &palette_copy))
         .into_any_element()
+}
+
+fn render_badge_detail_content(detail: &BadgeDetail, color: Hsla, palette: &ThemePalette) -> Div {
+    let mut body = div()
+        .w(px(288.0))
+        .flex()
+        .flex_col()
+        .gap(px(9.0))
+        .child(badge_detail_header(&detail.title, color, palette))
+        .child(div().w_full().h(px(1.0)).bg(palette.border_popover))
+        .child(badge_detail_rows(&detail.rows, palette));
+
+    if let Some(hint) = &detail.hint {
+        body = body
+            .child(div().w_full().h(px(1.0)).bg(palette.border_subtle))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(palette.text_secondary)
+                    .child(hint.clone()),
+            );
+    }
+
+    body
+}
+
+fn badge_detail_header(title: &str, color: Hsla, palette: &ThemePalette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w(px(8.0))
+                .h(px(8.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(color),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
+                .child(title.to_owned()),
+        )
+}
+
+fn badge_detail_rows(rows: &[BadgeDetailRow], palette: &ThemePalette) -> Div {
+    rows.iter()
+        .fold(div().flex().flex_col().gap(px(6.0)), |col, row| {
+            col.child(badge_detail_row(row, palette))
+        })
+}
+
+fn badge_detail_row(row: &BadgeDetailRow, palette: &ThemePalette) -> Div {
+    let base = div()
+        .flex_1()
+        .min_w_0()
+        .text_color(row.tone.color(palette))
+        .child(row.value.clone());
+    let value_el = if row.monospace {
+        base.text_size(px(10.5))
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+    } else {
+        base.text_size(px(11.0))
+    };
+
+    div()
+        .w_full()
+        .flex()
+        .items_start()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w(px(58.0))
+                .flex_shrink_0()
+                .text_size(px(10.5))
+                .text_color(palette.text_secondary)
+                .child(row.label),
+        )
+        .child(value_el)
 }
 
 pub fn indeterminate_bar(palette: &ThemePalette) -> Div {
