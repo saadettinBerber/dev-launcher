@@ -78,6 +78,12 @@ Bu dosya, depo içindeki kalıcı mühendislik yaklaşımını, çalışma sın�
 
 ---
 
+**Geliştirme sırasında değişen kodu `rust-check` ile denetle; çıkan hataları ve uyarıları düzeltmeden ilerleme.**
+
+- Geliştirme adımlarında `rust-check` çalıştırarak değişen satırlardaki hataları ve uyarıları hemen gider.
+
+- Refactoring sırasında veya çok adımlı bir TDD sürecinin ardından etkilenen tüm dosyaları görmek için `rust-check --class` veya `rust-check --since <commit>` (gerekirse `--strict`) kullan.
+
 **Her değişiklik sonunda depo kökünde şu dört kontrolün hatasız ve uyarısız geçtiğini doğrula.**
 
 - `cargo check --locked`
