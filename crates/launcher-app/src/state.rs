@@ -231,9 +231,7 @@ impl ToolRuntime {
     }
 }
 
-pub fn short_sha(sha: &str) -> String {
-    sha.chars().take(7).collect()
-}
+pub use launcher_catalog::short_sha;
 
 pub fn tool_kind_label(kind: ToolKind) -> &'static str {
     match kind {

@@ -28,6 +28,8 @@ pub enum CatalogError {
         field: &'static str,
         reason: String,
     },
+    #[error("invalid icon file {path}: {reason}")]
+    InvalidIcon { path: PathBuf, reason: String },
     #[error("failed to look up remote commit for {repo}: {message}")]
     RemoteLookupFailed { repo: String, message: String },
     #[error("filesystem error at {path}: {source}")]

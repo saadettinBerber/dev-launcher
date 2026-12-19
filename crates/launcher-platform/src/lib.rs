@@ -12,5 +12,5 @@ pub use fs_link::{ensure_dir, remove_directory_link, sync_directory_link};
 pub use paths::{LauncherPaths, SystemBaseDirs, TargetOs};
 pub use prereq::{
     PrerequisiteStatus, augmented_path_env, check_prerequisites, find_executable_in_dirs,
-    parse_version_token,
+    missing_prerequisites, parse_version_token,
 };

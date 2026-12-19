@@ -155,6 +155,10 @@ impl LauncherSettings {
         self.auto_update.remove(tool_id)
     }
 
+    pub fn auto_update_entries(&self) -> &BTreeMap<String, bool> {
+        &self.auto_update
+    }
+
     pub fn sources_dir_override(&self) -> Option<&Path> {
         self.sources_dir_override.as_deref()
     }

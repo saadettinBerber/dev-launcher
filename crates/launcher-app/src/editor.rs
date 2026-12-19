@@ -1,13 +1,10 @@
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
 
 use gpui_kit::{App, AppContext, Context, Entity, Window, component::input::InputState};
 use launcher_catalog::{
-    SUPPORTED_ICON_EXTENSIONS, ToolIcon, ToolKind, ToolOrigin, ToolSpec, ToolSpecDraft,
+    ToolIcon, ToolKind, ToolOrigin, ToolSpec, ToolSpecDraft, derive_monogram, parse_command_args,
+    parse_requires_list,
 };
-
-pub const MAX_ICON_FILE_BYTES: u64 = 5 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolEditorMode {
@@ -220,7 +217,7 @@ impl ToolEditorState {
         self.syncing_inputs = false;
     }
 
-    pub fn preview_icon_path(&self, icons_dir: &Path) -> Option<PathBuf> {
+    pub fn preview_icon_path(&self, icons_dir: &std::path::Path) -> Option<PathBuf> {
         if let Some(pending) = &self.pending_icon_source {
             return Some(pending.clone());
         }
@@ -240,8 +237,8 @@ impl ToolEditorState {
         }
         let name = self.name_input.read(cx).value().to_string();
         let id = self.id_input.read(cx).value().to_string();
-        derive_preview_monogram(&name)
-            .or_else(|| derive_preview_monogram(&id))
+        derive_monogram(&name)
+            .or_else(|| derive_monogram(&id))
             .unwrap_or_else(|| "TL".to_owned())
     }
 
@@ -287,163 +284,4 @@ fn opt_input(input: &Entity<InputState>, cx: &App) -> Option<String> {
     let raw = input.read(cx).value().to_string();
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-pub fn parse_requires_list(raw: &str) -> Vec<String> {
-    raw.split([',', ';', '\n'])
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-pub fn parse_command_args(raw: &str) -> Vec<String> {
-    raw.split_whitespace().map(str::to_owned).collect()
-}
-
-pub fn slugify_tool_id(raw: &str) -> String {
-    let mut slug = String::new();
-    let mut last_dash = false;
-
-    for ch in raw.chars() {
-        let mapped = match ch {
-            'ğ' | 'Ğ' => Some('g'),
-            'ü' | 'Ü' => Some('u'),
-            'ş' | 'Ş' => Some('s'),
-            'ı' | 'İ' => Some('i'),
-            'ö' | 'Ö' => Some('o'),
-            'ç' | 'Ç' => Some('c'),
-            c if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
-            _ => None,
-        };
-        if let Some(ch) = mapped {
-            slug.push(ch);
-            last_dash = false;
-        } else if !slug.is_empty() && !last_dash {
-            slug.push('-');
-            last_dash = true;
-        }
-    }
-
-    while slug.ends_with('-') {
-        slug.pop();
-    }
-    slug.truncate(64);
-    while slug.ends_with('-') {
-        slug.pop();
-    }
-    slug
-}
-
-pub fn validate_icon_source(path: &Path) -> Result<String, String> {
-    let metadata = fs::metadata(path).map_err(|err| format!("Görsel dosyası okunamadı: {err}"))?;
-    if !metadata.is_file() {
-        return Err("Seçilen yol bir dosya değil.".to_owned());
-    }
-    if metadata.len() > MAX_ICON_FILE_BYTES {
-        return Err("Görsel boyutu en fazla 5 MB olabilir.".to_owned());
-    }
-    let ext = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(|value| value.to_ascii_lowercase())
-        .unwrap_or_default();
-    if !SUPPORTED_ICON_EXTENSIONS.contains(&ext.as_str()) {
-        return Err("Desteklenen formatlar: PNG, JPG, JPEG, WebP, SVG.".to_owned());
-    }
-    Ok(ext)
-}
-
-pub fn import_icon_file(source: &Path, icons_dir: &Path, tool_id: &str) -> Result<String, String> {
-    let ext = validate_icon_source(source)?;
-    fs::create_dir_all(icons_dir).map_err(|err| format!("Simge klasörü oluşturulamadı: {err}"))?;
-
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let safe_id = slugify_tool_id(tool_id);
-    let prefix = if safe_id.is_empty() { "tool" } else { &safe_id };
-    let file_name = format!("{prefix}-{stamp}.{ext}");
-    let dest = icons_dir.join(&file_name);
-
-    fs::copy(source, &dest).map_err(|err| format!("Görsel kopyalanamadı: {err}"))?;
-    Ok(file_name)
-}
-
-fn derive_preview_monogram(source: &str) -> Option<String> {
-    let words: Vec<Vec<char>> = source
-        .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(|word| word.chars().collect())
-        .collect();
-    if words.len() >= 2 {
-        let mut out = String::new();
-        out.push(words[0][0]);
-        out.push(words[1][0]);
-        return Some(out.to_uppercase());
-    }
-    let single = words.first()?;
-    let out: String = single.iter().take(2).collect();
-    (!out.is_empty()).then(|| out.to_uppercase())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        import_icon_file, parse_command_args, parse_requires_list, slugify_tool_id,
-        validate_icon_source,
-    };
-    use std::fs;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    #[test]
-    fn slugifies_turkish_and_mixed_tool_names() {
-        assert_eq!(slugify_tool_id("Özel Proje CLI!"), "ozel-proje-cli");
-        assert_eq!(slugify_tool_id("  My__Internal  App "), "my-internal-app");
-        assert_eq!(slugify_tool_id("Şifre Yöneticisi"), "sifre-yoneticisi");
-    }
-
-    #[test]
-    fn parses_requires_and_post_install_lists() {
-        assert_eq!(
-            parse_requires_list("node, python3;  make\nbun"),
-            vec!["node", "python3", "make", "bun"]
-        );
-        assert_eq!(
-            parse_command_args("clean-skillcraft   install"),
-            vec!["clean-skillcraft", "install"]
-        );
-    }
-
-    #[test]
-    fn validates_and_imports_supported_icon_files() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_nanos();
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "dev-launcher-editor-icon-{}-{seq}-{unique}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).expect("create temp dir");
-
-        let valid_src = dir.join("logo.SVG");
-        let bad_src = dir.join("notes.txt");
-        let icons_dir = dir.join("icons");
-        fs::write(&valid_src, b"<svg></svg>").expect("write svg");
-        fs::write(&bad_src, b"plain").expect("write txt");
-
-        assert!(validate_icon_source(&bad_src).is_err());
-        let imported = import_icon_file(&valid_src, &icons_dir, "my-app").expect("import svg");
-        assert!(imported.starts_with("my-app-"));
-        assert!(imported.ends_with(".svg"));
-        assert!(icons_dir.join(&imported).is_file());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
 }

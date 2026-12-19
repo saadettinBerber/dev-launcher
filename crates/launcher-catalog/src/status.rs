@@ -27,6 +27,10 @@ pub trait RemoteCommitLookup {
     fn latest_commit_sha(&self, repo_url: &str, branch: &str) -> Result<String, CatalogError>;
 }
 
+pub fn short_sha(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}
+
 pub fn parse_ls_remote_sha(stdout: &str) -> Option<String> {
     let first_line = stdout.lines().next()?.trim();
     let sha = first_line.split_whitespace().next()?;

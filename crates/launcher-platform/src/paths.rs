@@ -62,8 +62,15 @@ pub struct LauncherPaths {
 }
 
 impl LauncherPaths {
-    pub fn for_os(os: TargetOs, base: &SystemBaseDirs, sources_override: Option<PathBuf>) -> Self {
-        let config_dir = base.config.join(APP_DIR_NAME);
+    pub fn for_os_with_overrides(
+        os: TargetOs,
+        base: &SystemBaseDirs,
+        config_override: Option<PathBuf>,
+        sources_override: Option<PathBuf>,
+    ) -> Self {
+        let config_dir = config_override
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| base.config.join(APP_DIR_NAME));
         let sources_dir = sources_override
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| base.data_local.join(APP_DIR_NAME).join(SOURCES_DIR_NAME));
@@ -93,9 +100,25 @@ impl LauncherPaths {
         }
     }
 
-    pub fn detect(sources_override: Option<PathBuf>) -> Result<Self, PlatformError> {
+    pub fn for_os(os: TargetOs, base: &SystemBaseDirs, sources_override: Option<PathBuf>) -> Self {
+        Self::for_os_with_overrides(os, base, None, sources_override)
+    }
+
+    pub fn detect_with_overrides(
+        config_override: Option<PathBuf>,
+        sources_override: Option<PathBuf>,
+    ) -> Result<Self, PlatformError> {
         let base = SystemBaseDirs::detect()?;
-        Ok(Self::for_os(TargetOs::current(), &base, sources_override))
+        Ok(Self::for_os_with_overrides(
+            TargetOs::current(),
+            &base,
+            config_override,
+            sources_override,
+        ))
+    }
+
+    pub fn detect(sources_override: Option<PathBuf>) -> Result<Self, PlatformError> {
+        Self::detect_with_overrides(None, sources_override)
     }
 
     pub fn sources_dir(&self) -> &Path {
@@ -271,6 +294,40 @@ mod tests {
         assert_eq!(
             paths.sources_dir(),
             Path::new("/Users/dev/data/dev-launcher/sources")
+        );
+    }
+
+    #[test]
+    fn honors_config_dir_override_and_ignores_empty() {
+        let base = sample_base("/Users/dev");
+        let custom_cfg = PathBuf::from("/tmp/isolated-cfg");
+        let paths =
+            LauncherPaths::for_os_with_overrides(TargetOs::MacOs, &base, Some(custom_cfg), None);
+
+        assert_eq!(paths.config_dir(), Path::new("/tmp/isolated-cfg"));
+        assert_eq!(
+            paths.settings_file(),
+            Path::new("/tmp/isolated-cfg/settings.json")
+        );
+        assert_eq!(
+            paths.installed_file(),
+            Path::new("/tmp/isolated-cfg/installed.json")
+        );
+        assert_eq!(
+            paths.user_catalog_file(),
+            Path::new("/tmp/isolated-cfg/user_catalog.json")
+        );
+        assert_eq!(paths.icons_dir(), Path::new("/tmp/isolated-cfg/icons"));
+
+        let empty_override = LauncherPaths::for_os_with_overrides(
+            TargetOs::MacOs,
+            &base,
+            Some(PathBuf::new()),
+            None,
+        );
+        assert_eq!(
+            empty_override.config_dir(),
+            Path::new("/Users/dev/config/dev-launcher")
         );
     }
 }

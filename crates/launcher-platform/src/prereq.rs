@@ -103,6 +103,19 @@ pub fn find_executable_in_dirs(name: &str, dirs: &[PathBuf], os: TargetOs) -> Op
     None
 }
 
+pub fn missing_prerequisites(prereqs: &[PrerequisiteStatus], required: &[&str]) -> Vec<String> {
+    required
+        .iter()
+        .filter(|name| {
+            !prereqs
+                .iter()
+                .find(|status| status.name() == **name)
+                .is_some_and(PrerequisiteStatus::is_available)
+        })
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
 pub fn check_prerequisites(names: &[&str]) -> Vec<PrerequisiteStatus> {
     let search_dirs = default_search_dirs();
     let os = TargetOs::current();
@@ -154,7 +167,7 @@ fn default_search_dirs() -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_executable_in_dirs, parse_version_token};
+    use super::{find_executable_in_dirs, missing_prerequisites, parse_version_token};
     use crate::paths::TargetOs;
     use crate::test_support::TempDir;
     use std::fs;
@@ -206,5 +219,27 @@ mod tests {
             Some("22.14.0".to_owned())
         );
         assert_eq!(parse_version_token("no version here"), None);
+    }
+
+    #[test]
+    fn reports_missing_or_unprobed_prerequisites() {
+        let statuses = vec![
+            super::PrerequisiteStatus {
+                name: "git".to_owned(),
+                resolved_path: Some(std::path::PathBuf::from("/usr/bin/git")),
+                version: Some("2.47.0".to_owned()),
+            },
+            super::PrerequisiteStatus {
+                name: "node".to_owned(),
+                resolved_path: None,
+                version: None,
+            },
+        ];
+
+        assert_eq!(
+            missing_prerequisites(&statuses, &["git", "node", "dsh"]),
+            vec!["node", "dsh"]
+        );
+        assert!(missing_prerequisites(&statuses, &["git"]).is_empty());
     }
 }

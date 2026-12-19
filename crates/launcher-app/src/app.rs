@@ -14,15 +14,15 @@ use gpui_kit::{
     div,
 };
 use launcher_catalog::{
-    Catalog, GitLsRemoteLookup, InstalledState, LauncherSettings, ThemePreference, ToolIcon,
-    ToolKind, ToolOrigin, ToolSpec, ToolStatus, UserCatalog, ViewMode, evaluate_catalog,
+    Catalog, GitLsRemoteLookup, LauncherSettings, ThemePreference, ToolIcon, ToolKind, ToolOrigin,
+    ToolSpec, ToolStatus, ViewMode, evaluate_catalog, slugify_tool_id, validate_icon_source,
 };
-use launcher_installer::{InstallError, Installer, SystemCommandRunner, SystemPrerequisiteChecker};
-use launcher_platform::{LauncherPaths, PrerequisiteStatus, check_prerequisites};
+use launcher_installer::{
+    InstallError, Installer, LauncherWorkspace, SystemCommandRunner, SystemPrerequisiteChecker,
+};
+use launcher_platform::{LauncherPaths, PrerequisiteStatus, missing_prerequisites};
 
-use crate::editor::{
-    ToolEditorMode, ToolEditorState, import_icon_file, slugify_tool_id, validate_icon_source,
-};
+use crate::editor::ToolEditorState;
 use crate::state::{
     ActiveScreen, LogEntry, LogLevel, SettingsSection, ToolBadgeKind, ToolFilter, ToolRuntime,
     classify_log_line, compute_counts, initial_runtimes, matches_search, short_sha,
@@ -40,7 +40,6 @@ use crate::views::{
 
 actions!(launcher_app, [DismissTopOverlay, FocusSearch, QuitApp]);
 
-const CORE_PREREQUISITES: &[&str] = &["git", "cargo", "node", "dsh"];
 const LOG_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const MAX_LOG_ENTRIES: usize = 500;
 pub const LOG_HEIGHT_DEFAULT: f32 = 220.0;
@@ -64,13 +63,7 @@ pub fn bind_global_keys(cx: &mut App) {
 }
 
 pub struct LauncherApp {
-    bundled_catalog: Catalog,
-    user_catalog: UserCatalog,
-    user_catalog_load_error: Option<String>,
-    catalog: Catalog,
-    paths: LauncherPaths,
-    installed: InstalledState,
-    settings: LauncherSettings,
+    workspace: LauncherWorkspace,
     prerequisites: Vec<PrerequisiteStatus>,
     runtimes: BTreeMap<String, ToolRuntime>,
     active_filter: ToolFilter,
@@ -98,36 +91,11 @@ pub struct LauncherApp {
 
 impl LauncherApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let bundled_catalog = Catalog::bundled().expect("bundled catalog.toml should parse");
-        let default_paths = LauncherPaths::detect(None).expect("system directories should exist");
-        let settings =
-            LauncherSettings::load_or_default(default_paths.settings_file()).unwrap_or_default();
-        let paths = LauncherPaths::detect(settings.sources_dir_override().map(PathBuf::from))
-            .unwrap_or(default_paths);
-
-        let (user_catalog, user_catalog_load_error, catalog) =
-            match UserCatalog::load_or_default(paths.user_catalog_file()) {
-                Ok(user) => match Catalog::resolve(&bundled_catalog, &user) {
-                    Ok(resolved) => (user, None, resolved),
-                    Err(err) => (
-                        UserCatalog::default(),
-                        Some(format!("Kullanıcı kataloğu birleştirilemedi: {err}")),
-                        bundled_catalog.clone(),
-                    ),
-                },
-                Err(err) => (
-                    UserCatalog::default(),
-                    Some(format!("user_catalog.json okunamadı: {err}")),
-                    bundled_catalog.clone(),
-                ),
-            };
-
-        let installed = InstalledState::load_or_default(paths.installed_file()).unwrap_or_default();
-        let prereq_names = collect_prerequisite_names(catalog.tools());
-        let prereq_refs: Vec<&str> = prereq_names.iter().map(String::as_str).collect();
-        let prerequisites = check_prerequisites(&prereq_refs);
-        let mut runtimes = initial_runtimes(catalog.tools(), &installed);
-        apply_prereq_warnings(catalog.tools(), &prerequisites, &mut runtimes);
+        let workspace = LauncherWorkspace::open_tolerant(None, None)
+            .expect("system directories and bundled catalog should load");
+        let prerequisites = workspace.check_prerequisites();
+        let mut runtimes = initial_runtimes(workspace.catalog().tools(), workspace.installed());
+        apply_prereq_warnings(workspace.catalog().tools(), &prerequisites, &mut runtimes);
 
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Araç ara…"));
         let search_subscription = cx.subscribe(&search_input, |_, _, event: &InputEvent, cx| {
@@ -135,9 +103,9 @@ impl LauncherApp {
                 cx.notify();
             }
         });
-        let initial_hex = AccentPreset::from_key(settings.accent())
+        let initial_hex = AccentPreset::from_key(workspace.settings().accent())
             .map(|preset| format_hex_color(preset.fill_hex()))
-            .unwrap_or_else(|| settings.accent().to_owned());
+            .unwrap_or_else(|| workspace.settings().accent().to_owned());
         let hex_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(initial_hex)
@@ -145,7 +113,7 @@ impl LauncherApp {
         });
         let sources_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .default_value(paths.sources_dir().display().to_string())
+                .default_value(workspace.paths().sources_dir().display().to_string())
                 .placeholder("~/Library/Application Support/dev-launcher/sources")
         });
 
@@ -180,17 +148,16 @@ impl LauncherApp {
         });
 
         let system_dark = is_system_dark(window);
-        let palette = ThemePalette::resolve(settings.theme(), settings.accent(), system_dark);
+        let palette = ThemePalette::resolve(
+            workspace.settings().theme(),
+            workspace.settings().accent(),
+            system_dark,
+        );
         apply_to_gpui_theme(&palette, cx);
 
+        let load_warnings = workspace.load_warnings().to_vec();
         let mut app = Self {
-            bundled_catalog,
-            user_catalog,
-            user_catalog_load_error,
-            catalog,
-            paths,
-            installed,
-            settings,
+            workspace,
             prerequisites,
             runtimes,
             active_filter: ToolFilter::All,
@@ -216,8 +183,8 @@ impl LauncherApp {
             _timer_task: None,
         };
 
-        if let Some(err) = app.user_catalog_load_error.clone() {
-            app.push_log("sistem", LogLevel::Warn, &err);
+        for warning in load_warnings {
+            app.push_log("sistem", LogLevel::Warn, &warning);
         }
 
         app.check_all_tools(cx);
@@ -226,7 +193,7 @@ impl LauncherApp {
     }
 
     pub fn catalog(&self) -> &Catalog {
-        &self.catalog
+        self.workspace.catalog()
     }
 
     pub fn editor(&self) -> &ToolEditorState {
@@ -234,20 +201,19 @@ impl LauncherApp {
     }
 
     pub fn user_catalog_load_error(&self) -> Option<&str> {
-        self.user_catalog_load_error.as_deref()
+        self.workspace.user_catalog_error()
     }
 
     pub fn icon_path_for(&self, spec: &ToolSpec) -> Option<PathBuf> {
-        spec.icon_file_name()
-            .map(|file_name| self.paths.tool_icon_path(file_name))
+        self.workspace.icon_path_for(spec)
     }
 
     pub fn paths(&self) -> &LauncherPaths {
-        &self.paths
+        self.workspace.paths()
     }
 
     pub fn settings(&self) -> &LauncherSettings {
-        &self.settings
+        self.workspace.settings()
     }
 
     pub fn prerequisites(&self) -> &[PrerequisiteStatus] {
@@ -287,7 +253,7 @@ impl LauncherApp {
     }
 
     pub fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
-        self.settings.set_view_mode(mode);
+        self.workspace.settings_mut().set_view_mode(mode);
         self.persist_settings();
         cx.notify();
     }
@@ -302,7 +268,7 @@ impl LauncherApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let current_sources = self.paths.sources_dir().display().to_string();
+        let current_sources = self.workspace.paths().sources_dir().display().to_string();
         self.sources_input
             .update(cx, |input, cx| input.set_value(current_sources, window, cx));
         self.settings_section = section;
@@ -334,9 +300,10 @@ impl LauncherApp {
     }
 
     fn load_first_tool_into_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(first) = self.catalog.tools().first().cloned() {
+        if let Some(first) = self.workspace.catalog().tools().first().cloned() {
             let origin = self
-                .catalog
+                .workspace
+                .catalog()
                 .origin(first.id())
                 .unwrap_or(ToolOrigin::Bundled);
             self.editor.load_tool(&first, origin, window, cx);
@@ -353,10 +320,14 @@ impl LauncherApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(spec) = self.catalog.find(tool_id).cloned() else {
+        let Some(spec) = self.workspace.catalog().find(tool_id).cloned() else {
             return;
         };
-        let origin = self.catalog.origin(tool_id).unwrap_or(ToolOrigin::Bundled);
+        let origin = self
+            .workspace
+            .catalog()
+            .origin(tool_id)
+            .unwrap_or(ToolOrigin::Bundled);
         self.editor.load_tool(&spec, origin, window, cx);
         self.editor_loaded = true;
         cx.notify();
@@ -407,8 +378,8 @@ impl LauncherApp {
                             this.editor.error = None;
                             this.editor.notice = None;
                         }
-                        Err(msg) => {
-                            this.editor.error = Some(msg);
+                        Err(err) => {
+                            this.editor.error = Some(err.to_string());
                         }
                     }
                     cx.notify();
@@ -435,24 +406,9 @@ impl LauncherApp {
             return;
         }
 
-        let target_id = match &self.editor.mode {
-            ToolEditorMode::Editing { tool_id, .. } => tool_id.clone(),
-            ToolEditorMode::Creating => self.editor.id_input.read(cx).value().trim().to_owned(),
-        };
-
-        let mut newly_imported_file: Option<String> = None;
-        let resolved_icon = if let Some(src) = self.editor.pending_icon_source.clone() {
-            match import_icon_file(&src, self.paths.icons_dir(), &target_id) {
-                Ok(file_name) => {
-                    newly_imported_file = Some(file_name.clone());
-                    Some(ToolIcon::Image { file_name })
-                }
-                Err(msg) => {
-                    self.editor.error = Some(msg);
-                    cx.notify();
-                    return;
-                }
-            }
+        let icon_source = self.editor.pending_icon_source.clone();
+        let fallback_icon = if icon_source.is_some() {
+            None
         } else if !self.editor.icon_removed
             && let Some(existing) = self.editor.icon_file_name.clone()
         {
@@ -467,85 +423,41 @@ impl LauncherApp {
             })
         };
 
-        let draft = self.editor.build_draft(resolved_icon, cx);
-        let new_spec = match ToolSpec::from_draft(draft) {
-            Ok(spec) => spec,
+        let draft = self.editor.build_draft(fallback_icon, cx);
+        let result = if self.editor.mode.is_creating() {
+            self.workspace
+                .add_custom_tool(draft, icon_source.as_deref())
+        } else {
+            self.workspace.update_tool(draft, icon_source.as_deref())
+        };
+
+        let outcome = match result {
+            Ok(outcome) => outcome,
             Err(err) => {
-                if let Some(file_name) = newly_imported_file {
-                    let _ = std::fs::remove_file(self.paths.tool_icon_path(&file_name));
-                }
                 self.editor.error = Some(err.to_string());
                 cx.notify();
                 return;
             }
         };
 
-        let prev_spec = self.catalog.find(new_spec.id()).cloned();
-        let prev_icon = prev_spec
-            .as_ref()
-            .and_then(|spec| spec.icon_file_name().map(str::to_owned));
-        let repo_or_branch_changed = prev_spec.as_ref().is_none_or(|old| {
-            old.git_url() != new_spec.git_url() || old.branch() != new_spec.branch()
-        });
-
-        let save_result = match &self.editor.mode {
-            ToolEditorMode::Creating => self
-                .user_catalog
-                .add_custom_tool(&self.bundled_catalog, new_spec.clone())
-                .map(|()| None),
-            ToolEditorMode::Editing {
-                is_builtin: true, ..
-            } => self
-                .user_catalog
-                .set_bundled_override(&self.bundled_catalog, new_spec.clone()),
-            ToolEditorMode::Editing {
-                is_builtin: false, ..
-            } => self
-                .user_catalog
-                .update_custom_tool(new_spec.clone())
-                .map(Some),
-        };
-
-        if let Err(err) = save_result {
-            if let Some(file_name) = newly_imported_file {
-                let _ = std::fs::remove_file(self.paths.tool_icon_path(&file_name));
-            }
-            self.editor.error = Some(err.to_string());
-            cx.notify();
-            return;
+        if let Some(old_file) = outcome.stale_icon_file {
+            self.cleanup_stale_icon(&old_file, cx);
         }
 
-        if let Err(err) = self.user_catalog.save(self.paths.user_catalog_file()) {
-            self.editor.error = Some(format!("Katalog kaydedilemedi: {err}"));
-            cx.notify();
-            return;
-        }
-        self.user_catalog_load_error = None;
-
-        if let Some(old_file) = prev_icon
-            && old_file != new_spec.icon_file_name().unwrap_or("")
-        {
-            self.cleanup_unused_icon(&old_file, cx);
-        }
-
-        let saved_id = new_spec.id().to_owned();
-        self.reload_effective_catalog(cx);
-
-        if repo_or_branch_changed
+        let saved_id = outcome.spec.id().to_owned();
+        self.sync_runtimes_to_catalog();
+        if outcome.repo_or_branch_changed
             && let Some(rt) = self.runtimes.get_mut(&saved_id)
             && !rt.building
         {
             rt.last_error = None;
         }
 
-        if let Some(resolved) = self.catalog.find(&saved_id).cloned() {
-            let origin = self.catalog.origin(&saved_id).unwrap_or(ToolOrigin::Custom);
-            self.editor.load_tool(&resolved, origin, window, cx);
-            self.editor.notice = Some("Kaydedildi.".to_owned());
-        }
-
+        self.editor
+            .load_tool(&outcome.spec, outcome.origin, window, cx);
+        self.editor.notice = Some("Kaydedildi.".to_owned());
         self.rescan_prerequisites(cx);
-        if repo_or_branch_changed {
+        if outcome.repo_or_branch_changed {
             self.check_all_tools(cx);
         }
         self.push_log(&saved_id, LogLevel::Success, "Araç tanımı kaydedildi.");
@@ -562,25 +474,27 @@ impl LauncherApp {
             return;
         }
 
-        let previous = self.user_catalog.reset_bundled_override(&tool_id);
-        if let Err(err) = self.user_catalog.save(self.paths.user_catalog_file()) {
-            self.editor.error = Some(format!("Katalog kaydedilemedi: {err}"));
-            cx.notify();
-            return;
-        }
-        if let Some(old_file) = previous
-            .as_ref()
-            .and_then(|spec| spec.icon_file_name().map(str::to_owned))
-        {
-            self.cleanup_unused_icon(&old_file, cx);
+        let outcome = match self.workspace.reset_bundled_tool(&tool_id) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                self.editor.error = Some(format!("Katalog kaydedilemedi: {err}"));
+                cx.notify();
+                return;
+            }
+        };
+
+        if let Some(old_file) = outcome.stale_icon_file {
+            self.cleanup_stale_icon(&old_file, cx);
         }
 
-        self.reload_effective_catalog(cx);
-        if let Some(default_spec) = self.catalog.find(&tool_id).cloned() {
-            let origin = self.catalog.origin(&tool_id).unwrap_or(ToolOrigin::Bundled);
-            self.editor.load_tool(&default_spec, origin, window, cx);
-            self.editor.notice = Some("Varsayılan ayarlara dönüldü.".to_owned());
-        }
+        self.sync_runtimes_to_catalog();
+        let origin = self
+            .workspace
+            .catalog()
+            .origin(&tool_id)
+            .unwrap_or(ToolOrigin::Bundled);
+        self.editor.load_tool(&outcome.spec, origin, window, cx);
+        self.editor.notice = Some("Varsayılan ayarlara dönüldü.".to_owned());
         self.rescan_prerequisites(cx);
         self.check_all_tools(cx);
         self.push_log(
@@ -620,11 +534,8 @@ impl LauncherApp {
             return;
         }
 
-        let removed = match self
-            .user_catalog
-            .remove_custom_tool(&self.bundled_catalog, &tool_id)
-        {
-            Ok(spec) => spec,
+        let outcome = match self.workspace.delete_custom_tool(&tool_id) {
+            Ok(outcome) => outcome,
             Err(err) => {
                 self.editor.confirming_delete = false;
                 self.editor.error = Some(err.to_string());
@@ -633,39 +544,29 @@ impl LauncherApp {
             }
         };
 
-        if let Err(err) = self.user_catalog.save(self.paths.user_catalog_file()) {
-            self.editor.error = Some(format!("Katalog kaydedilemedi: {err}"));
-            cx.notify();
-            return;
-        }
-
-        self.installed.remove(&tool_id);
-        let _ = self.installed.save(self.paths.installed_file());
-        self.settings.remove_auto_update(&tool_id);
-        self.persist_settings();
         self.runtimes.remove(&tool_id);
         if self.selected_log_tool.as_deref() == Some(tool_id.as_str()) {
             self.selected_log_tool = None;
         }
-        if let Some(old_file) = removed.icon_file_name() {
-            self.cleanup_unused_icon(old_file, cx);
+        if let Some(old_file) = outcome.stale_icon_file {
+            self.cleanup_stale_icon(&old_file, cx);
         }
 
-        self.reload_effective_catalog(cx);
+        self.sync_runtimes_to_catalog();
         self.load_first_tool_into_editor(window, cx);
-        self.editor.notice = Some(format!("\"{}\" katalogdan silindi.", removed.name()));
+        self.editor.notice = Some(format!(
+            "\"{}\" katalogdan silindi.",
+            outcome.removed.name()
+        ));
         self.rescan_prerequisites(cx);
         self.push_log(&tool_id, LogLevel::Warn, "Özel araç katalogdan silindi.");
         cx.notify();
     }
 
-    fn reload_effective_catalog(&mut self, _cx: &mut Context<Self>) {
-        if let Ok(resolved) = Catalog::resolve(&self.bundled_catalog, &self.user_catalog) {
-            self.catalog = resolved;
-        }
-        let fresh = initial_runtimes(self.catalog.tools(), &self.installed);
+    fn sync_runtimes_to_catalog(&mut self) {
+        let fresh = initial_runtimes(self.workspace.catalog().tools(), self.workspace.installed());
         let mut next_runtimes = BTreeMap::new();
-        for spec in self.catalog.tools() {
+        for spec in self.workspace.catalog().tools() {
             let id = spec.id();
             if let Some(existing) = self.runtimes.remove(id) {
                 next_runtimes.insert(id.to_owned(), existing);
@@ -675,23 +576,16 @@ impl LauncherApp {
         }
         self.runtimes = next_runtimes;
         apply_prereq_warnings(
-            self.catalog.tools(),
+            self.workspace.catalog().tools(),
             &self.prerequisites,
             &mut self.runtimes,
         );
     }
 
-    fn cleanup_unused_icon(&self, file_name: &str, cx: &mut Context<Self>) {
-        if self
-            .user_catalog
-            .referenced_icon_files()
-            .contains(file_name)
-        {
-            return;
-        }
-        let path = self.paths.tool_icon_path(file_name);
-        ImageSource::from(path.clone()).remove_asset(cx);
-        let _ = std::fs::remove_file(path);
+    fn cleanup_stale_icon(&self, file_name: &str, cx: &mut Context<Self>) {
+        let path = self.workspace.paths().tool_icon_path(file_name);
+        ImageSource::from(path).remove_asset(cx);
+        self.workspace.remove_unused_icon_file(file_name);
     }
 
     pub fn toggle_log_drawer(&mut self, cx: &mut Context<Self>) {
@@ -766,30 +660,34 @@ impl LauncherApp {
     }
 
     pub fn toggle_auto_update(&mut self, tool_id: &str, cx: &mut Context<Self>) {
-        let next = !self.settings.is_auto_update(tool_id);
-        self.settings.set_auto_update(tool_id, next);
+        let next = !self.workspace.settings().is_auto_update(tool_id);
+        self.workspace.settings_mut().set_auto_update(tool_id, next);
         self.persist_settings();
         cx.notify();
     }
 
     pub fn toggle_clean_target(&mut self, cx: &mut Context<Self>) {
-        let next = !self.settings.clean_target_after_build();
-        self.settings.set_clean_target_after_build(next);
+        let next = !self.workspace.settings().clean_target_after_build();
+        self.workspace
+            .settings_mut()
+            .set_clean_target_after_build(next);
         self.persist_settings();
         cx.notify();
     }
 
     pub fn set_check_interval(&mut self, minutes: u32, cx: &mut Context<Self>) {
-        self.settings.set_check_interval_minutes(minutes);
+        self.workspace
+            .settings_mut()
+            .set_check_interval_minutes(minutes);
         self.persist_settings();
         self.restart_periodic_check(cx);
         cx.notify();
     }
 
     pub fn set_theme_preference(&mut self, pref: ThemePreference, cx: &mut Context<Self>) {
-        self.settings.set_theme(pref);
+        self.workspace.settings_mut().set_theme(pref);
         self.persist_settings();
-        let palette = ThemePalette::resolve(pref, self.settings.accent(), true);
+        let palette = ThemePalette::resolve(pref, self.workspace.settings().accent(), true);
         apply_to_gpui_theme(&palette, cx);
         cx.notify();
     }
@@ -800,7 +698,7 @@ impl LauncherApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        self.settings.set_accent(accent);
+        self.workspace.settings_mut().set_accent(accent);
         self.hex_error = None;
         if let (Some(preset), Some(win)) = (AccentPreset::from_key(accent), window) {
             let hex = format_hex_color(preset.fill_hex());
@@ -808,7 +706,11 @@ impl LauncherApp {
                 .update(cx, |input, cx| input.set_value(hex, win, cx));
         }
         self.persist_settings();
-        let palette = ThemePalette::resolve(self.settings.theme(), self.settings.accent(), true);
+        let palette = ThemePalette::resolve(
+            self.workspace.settings().theme(),
+            self.workspace.settings().accent(),
+            true,
+        );
         apply_to_gpui_theme(&palette, cx);
         cx.notify();
     }
@@ -834,37 +736,24 @@ impl LauncherApp {
     pub fn save_sources_override(&mut self, cx: &mut Context<Self>) {
         let raw = self.sources_input.read(cx).value().to_string();
         let trimmed = raw.trim();
-        let override_path = if trimmed.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(trimmed))
-        };
-        if let Ok(paths) = LauncherPaths::detect(override_path.clone()) {
-            self.paths = paths;
-            self.settings.set_sources_dir_override(override_path);
-            self.persist_settings();
-        }
+        let override_path = (!trimmed.is_empty()).then(|| PathBuf::from(trimmed));
+        let _ = self.workspace.set_sources_dir_override(override_path);
         cx.notify();
     }
 
     pub fn reset_sources_override(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Ok(paths) = LauncherPaths::detect(None) {
-            let display = paths.sources_dir().display().to_string();
-            self.paths = paths;
-            self.settings.set_sources_dir_override(None);
+        if self.workspace.set_sources_dir_override(None).is_ok() {
+            let display = self.workspace.paths().sources_dir().display().to_string();
             self.sources_input
                 .update(cx, |input, cx| input.set_value(display, window, cx));
-            self.persist_settings();
         }
         cx.notify();
     }
 
     pub fn rescan_prerequisites(&mut self, cx: &mut Context<Self>) {
-        let names = collect_prerequisite_names(self.catalog.tools());
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.prerequisites = check_prerequisites(&refs);
+        self.prerequisites = self.workspace.check_prerequisites();
         apply_prereq_warnings(
-            self.catalog.tools(),
+            self.workspace.catalog().tools(),
             &self.prerequisites,
             &mut self.runtimes,
         );
@@ -879,8 +768,8 @@ impl LauncherApp {
         self.checking = true;
         cx.notify();
 
-        let catalog = self.catalog.clone();
-        let installed = self.installed.clone();
+        let catalog = self.workspace.catalog().clone();
+        let installed = self.workspace.installed().clone();
         let work = cx.background_spawn(async move {
             evaluate_catalog(&catalog, &installed, &GitLsRemoteLookup)
         });
@@ -893,7 +782,7 @@ impl LauncherApp {
                 this.last_check_label = current_clock_label();
                 let mut auto_targets = Vec::new();
                 for (id, status) in results {
-                    if this.catalog.find(&id).is_none() {
+                    if this.workspace.catalog().find(&id).is_none() {
                         continue;
                     }
                     let is_update = matches!(status, ToolStatus::UpdateAvailable { .. });
@@ -902,12 +791,12 @@ impl LauncherApp {
                     {
                         rt.status = status;
                     }
-                    if is_update && this.settings.is_auto_update(&id) {
+                    if is_update && this.workspace.settings().is_auto_update(&id) {
                         auto_targets.push(id);
                     }
                 }
                 apply_prereq_warnings(
-                    this.catalog.tools(),
+                    this.workspace.catalog().tools(),
                     &this.prerequisites,
                     &mut this.runtimes,
                 );
@@ -927,7 +816,8 @@ impl LauncherApp {
 
     pub fn update_all_outdated(&mut self, cx: &mut Context<Self>) {
         let targets: Vec<String> = self
-            .catalog
+            .workspace
+            .catalog()
             .tools()
             .iter()
             .filter(|spec| {
@@ -941,7 +831,7 @@ impl LauncherApp {
     }
 
     pub fn handle_primary_tool_action(&mut self, tool_id: &str, cx: &mut Context<Self>) {
-        let Some(spec) = self.catalog.find(tool_id) else {
+        let Some(spec) = self.workspace.catalog().find(tool_id) else {
             return;
         };
         match self.runtime_for(tool_id).badge() {
@@ -963,7 +853,7 @@ impl LauncherApp {
     }
 
     fn start_install_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
-        let Some(spec) = self.catalog.find(tool_id).cloned() else {
+        let Some(spec) = self.workspace.catalog().find(tool_id).cloned() else {
             return;
         };
         if self.runtime_for(tool_id).building {
@@ -981,9 +871,9 @@ impl LauncherApp {
         self.push_log(tool_id, LogLevel::Info, "Kurulum/güncelleme başlatıldı.");
         cx.notify();
 
-        let paths = self.paths.clone();
-        let mut installed_copy = self.installed.clone();
-        let clean_override = Some(self.settings.clean_target_after_build());
+        let paths = self.workspace.paths().clone();
+        let mut installed_copy = self.workspace.installed().clone();
+        let clean_override = Some(self.workspace.settings().clean_target_after_build());
         let (log_tx, log_rx) = mpsc::channel::<String>();
         let tid = tool_id.to_owned();
 
@@ -1046,8 +936,10 @@ impl LauncherApp {
 
                 match result {
                     Ok(done) => {
-                        this.installed = updated_installed;
-                        let _ = this.installed.save(this.paths.installed_file());
+                        if let Some(record) = updated_installed.get(&tid).cloned() {
+                            this.workspace.installed_mut().record(&tid, record);
+                            let _ = this.workspace.save_installed();
+                        }
                         if let Some(rt) = this.runtimes.get_mut(&tid) {
                             rt.status = ToolStatus::UpToDate {
                                 commit_sha: done.commit_sha().to_owned(),
@@ -1082,7 +974,7 @@ impl LauncherApp {
     }
 
     fn restart_periodic_check(&mut self, cx: &mut Context<Self>) {
-        let minutes = self.settings.check_interval_minutes();
+        let minutes = self.workspace.settings().check_interval_minutes();
         if minutes == 0 {
             self._timer_task = None;
             return;
@@ -1105,7 +997,7 @@ impl LauncherApp {
     }
 
     fn persist_settings(&self) {
-        let _ = self.settings.save(self.paths.settings_file());
+        let _ = self.workspace.save_settings();
     }
 
     fn push_log(&mut self, tool_id: &str, level: LogLevel, message: &str) {
@@ -1147,9 +1039,12 @@ impl LauncherApp {
 impl Render for LauncherApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let system_dark = is_system_dark(window);
-        let palette =
-            ThemePalette::resolve(self.settings.theme(), self.settings.accent(), system_dark);
-        let counts = compute_counts(self.catalog.tools(), &self.runtimes);
+        let palette = ThemePalette::resolve(
+            self.workspace.settings().theme(),
+            self.workspace.settings().accent(),
+            system_dark,
+        );
+        let counts = compute_counts(self.workspace.catalog().tools(), &self.runtimes);
 
         let header = render_global_header(self, self.active_screen, self.log_open, &palette, cx);
 
@@ -1161,7 +1056,8 @@ impl Render for LauncherApp {
             ActiveScreen::Tools => {
                 let query = self.search_input.read(cx).value().to_string();
                 let visible_tools: Vec<ToolSpec> = self
-                    .catalog
+                    .workspace
+                    .catalog()
                     .tools()
                     .iter()
                     .filter(|spec| {
@@ -1175,7 +1071,7 @@ impl Render for LauncherApp {
                 let viewport_width: f32 = window.viewport_size().width.into();
                 let columns = if viewport_width >= 860.0 { 2 } else { 1 };
 
-                let main_list = match self.settings.view_mode() {
+                let main_list = match self.workspace.settings().view_mode() {
                     ViewMode::Grid => div().w_full().child(render_tools_grid(
                         &visible_tools,
                         self,
@@ -1194,7 +1090,7 @@ impl Render for LauncherApp {
                     .child(render_tools_subbar(
                         counts,
                         self.active_filter,
-                        self.settings.view_mode(),
+                        self.workspace.settings().view_mode(),
                         self.checking,
                         &palette,
                         cx,
@@ -1265,18 +1161,6 @@ fn is_system_dark(window: &Window) -> bool {
     )
 }
 
-pub fn collect_prerequisite_names(tools: &[ToolSpec]) -> Vec<String> {
-    let mut names: Vec<String> = CORE_PREREQUISITES.iter().map(|s| (*s).to_owned()).collect();
-    for spec in tools {
-        for req in spec.effective_prerequisites() {
-            if !names.iter().any(|existing| existing == req) {
-                names.push(req.to_owned());
-            }
-        }
-    }
-    names
-}
-
 fn apply_prereq_warnings(
     tools: &[ToolSpec],
     prereqs: &[PrerequisiteStatus],
@@ -1284,24 +1168,11 @@ fn apply_prereq_warnings(
 ) {
     for spec in tools {
         let required = spec.effective_prerequisites();
-        let missing = find_missing(prereqs, &required);
+        let missing = missing_prerequisites(prereqs, &required).into_iter().next();
         if let Some(rt) = runtimes.get_mut(spec.id()) {
             rt.missing_prereq = missing;
         }
     }
-}
-
-fn find_missing(prereqs: &[PrerequisiteStatus], required: &[&str]) -> Option<String> {
-    for name in required {
-        let available = prereqs
-            .iter()
-            .find(|status| status.name() == *name)
-            .is_some_and(PrerequisiteStatus::is_available);
-        if !available {
-            return Some((*name).to_owned());
-        }
-    }
-    None
 }
 
 fn current_clock_label() -> String {
@@ -1316,41 +1187,12 @@ fn current_clock_label() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOG_HEIGHT_MAX, LOG_HEIGHT_MIN, clamp_log_height, collect_prerequisite_names};
-    use launcher_catalog::{ToolKind, ToolSpec, ToolSpecDraft};
+    use super::{LOG_HEIGHT_MAX, LOG_HEIGHT_MIN, clamp_log_height};
 
     #[test]
     fn clamps_log_drawer_height_within_bounds() {
         assert_eq!(clamp_log_height(40.0), LOG_HEIGHT_MIN);
         assert_eq!(clamp_log_height(280.0), 280.0);
         assert_eq!(clamp_log_height(900.0), LOG_HEIGHT_MAX);
-    }
-
-    #[test]
-    fn collects_dynamic_prerequisites_without_duplicates() {
-        let custom = ToolSpec::from_draft(ToolSpecDraft {
-            id: "py-tool".to_owned(),
-            name: "Py Tool".to_owned(),
-            description: String::new(),
-            repo: "git@bitbucket.org:team/py-tool.git".to_owned(),
-            branch: "main".to_owned(),
-            kind: ToolKind::CustomCommand,
-            crate_path: None,
-            binary: None,
-            post_install: Vec::new(),
-            clean_target: false,
-            link_subpath: None,
-            requires: vec!["python3".to_owned(), "node".to_owned(), "make".to_owned()],
-            install_command: Some("make install".to_owned()),
-            working_dir: None,
-            icon: None,
-        })
-        .expect("valid custom tool");
-
-        let names = collect_prerequisite_names(&[custom]);
-        assert_eq!(
-            names,
-            vec!["git", "cargo", "node", "dsh", "python3", "make"]
-        );
     }
 }

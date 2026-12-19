@@ -8,6 +8,7 @@ use crate::user_catalog::{USER_CATALOG_SCHEMA_VERSION, UserCatalog};
 
 pub const BUNDLED_CATALOG_TOML: &str = include_str!("../../../catalog.toml");
 pub const SUPPORTED_ICON_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "svg"];
+pub const CORE_PREREQUISITES: &[&str] = &["git", "cargo", "node", "dsh"];
 const MAX_TOOL_ID_LEN: usize = 64;
 const MAX_MONOGRAM_CHARS: usize = 4;
 
@@ -18,6 +19,43 @@ pub enum ToolKind {
     KnowledgeRepo,
     ScriptTool,
     CustomCommand,
+}
+
+impl ToolKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CargoBin => "cargo_bin",
+            Self::KnowledgeRepo => "knowledge_repo",
+            Self::ScriptTool => "script_tool",
+            Self::CustomCommand => "custom_command",
+        }
+    }
+}
+
+impl std::fmt::Display for ToolKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ToolKind {
+    type Err = CatalogError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cargo_bin" | "cargo-bin" => Ok(Self::CargoBin),
+            "knowledge_repo" | "knowledge-repo" => Ok(Self::KnowledgeRepo),
+            "script_tool" | "script-tool" => Ok(Self::ScriptTool),
+            "custom_command" | "custom-command" => Ok(Self::CustomCommand),
+            other => Err(invalid(
+                "",
+                "kind",
+                &format!(
+                    "unknown tool kind '{other}' (expected cargo_bin, knowledge_repo, script_tool, or custom_command)"
+                ),
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +70,16 @@ pub enum ToolOrigin {
     Bundled,
     BundledOverridden,
     Custom,
+}
+
+impl ToolOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bundled => "bundled",
+            Self::BundledOverridden => "bundled_overridden",
+            Self::Custom => "custom",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -753,7 +801,7 @@ fn validate_icon(tool_id: &str, icon: &ToolIcon) -> Result<(), CatalogError> {
     Ok(())
 }
 
-fn derive_monogram(source: &str) -> Option<String> {
+pub fn derive_monogram(source: &str) -> Option<String> {
     let words: Vec<Vec<char>> = source
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -769,6 +817,64 @@ fn derive_monogram(source: &str) -> Option<String> {
     let single = words.first()?;
     let out: String = single.iter().take(2).collect();
     (!out.is_empty()).then(|| out.to_uppercase())
+}
+
+pub fn slugify_tool_id(raw: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+
+    for ch in raw.chars() {
+        let mapped = match ch {
+            'ğ' | 'Ğ' => Some('g'),
+            'ü' | 'Ü' => Some('u'),
+            'ş' | 'Ş' => Some('s'),
+            'ı' | 'İ' => Some('i'),
+            'ö' | 'Ö' => Some('o'),
+            'ç' | 'Ç' => Some('c'),
+            c if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
+            _ => None,
+        };
+        if let Some(ch) = mapped {
+            slug.push(ch);
+            last_dash = false;
+        } else if !slug.is_empty() && !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug.truncate(MAX_TOOL_ID_LEN);
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
+}
+
+pub fn parse_requires_list(raw: &str) -> Vec<String> {
+    raw.split([',', ';', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+pub fn parse_command_args(raw: &str) -> Vec<String> {
+    raw.split_whitespace().map(str::to_owned).collect()
+}
+
+pub fn collect_prerequisite_names(tools: &[ToolSpec], core: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = core.iter().map(|s| (*s).to_owned()).collect();
+    for spec in tools {
+        for req in spec.effective_prerequisites() {
+            if !names.iter().any(|existing| existing == req) {
+                names.push(req.to_owned());
+            }
+        }
+    }
+    names
 }
 
 fn trim_optional(value: Option<String>) -> Option<String> {
@@ -982,5 +1088,51 @@ kind = "cargo_bin"
             file_name: "../evil.png".to_owned(),
         });
         assert!(ToolSpec::from_draft(bad_icon).is_err());
+    }
+
+    #[test]
+    fn slugifies_parses_lists_and_collects_prerequisites() {
+        assert_eq!(super::slugify_tool_id("Özel Proje CLI!"), "ozel-proje-cli");
+        assert_eq!(
+            super::slugify_tool_id("  My__Internal  App "),
+            "my-internal-app"
+        );
+        assert_eq!(
+            super::parse_requires_list("node, python3;  make\nbun"),
+            vec!["node", "python3", "make", "bun"]
+        );
+        assert_eq!(
+            super::parse_command_args("clean-skillcraft   install"),
+            vec!["clean-skillcraft", "install"]
+        );
+        let custom = ToolSpec::from_draft(ToolSpecDraft {
+            id: "py-tool".to_owned(),
+            name: "Py Tool".to_owned(),
+            description: String::new(),
+            repo: "git@bitbucket.org:team/py-tool.git".to_owned(),
+            branch: "main".to_owned(),
+            kind: ToolKind::CustomCommand,
+            crate_path: None,
+            binary: None,
+            post_install: Vec::new(),
+            clean_target: false,
+            link_subpath: None,
+            requires: vec!["python3".to_owned(), "node".to_owned(), "make".to_owned()],
+            install_command: Some("make install".to_owned()),
+            working_dir: None,
+            icon: None,
+        })
+        .expect("valid custom tool");
+        let names = super::collect_prerequisite_names(&[custom], super::CORE_PREREQUISITES);
+        assert_eq!(
+            names,
+            vec!["git", "cargo", "node", "dsh", "python3", "make"]
+        );
+        assert_eq!(
+            "custom-command".parse::<ToolKind>().expect("parse kind"),
+            ToolKind::CustomCommand
+        );
+        assert_eq!(ToolKind::CustomCommand.as_str(), "custom_command");
+        assert_eq!(ToolOrigin::BundledOverridden.as_str(), "bundled_overridden");
     }
 }
