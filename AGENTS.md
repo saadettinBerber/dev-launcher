@@ -1,39 +1,89 @@
 # dev-launcher
 
-Bu dosya, depo içindeki kalıcı mühendislik yaklaşımını ve çalışma sınırlarını tanımlar.
+Bu dosya, depo içindeki kalıcı mühendislik yaklaşımını, çalışma sınırlarını ve Rust skill akışını tanımlar.
 
 ## Belgeler ve kararlar (`docs/`)
 
+---
+
+**Yeni bir işe başlamadan önce `docs/` altındaki güncel belgeleri kontrol et.**
+
 - Proje kararları, açık işler, mimari yaklaşım, araştırma notları ve arayüz tasarım tarifleri `docs/` altında tutulur.
-- Yeni bir işe başlamadan önce `docs/` altındaki güncel karar ve tasarım belgelerini kontrol et; çelişki görürsen varsayım yapma, netleştir.
+
+- Belgeler arasında çelişki görürsen varsayım yapma; önce kullanıcıyla netleştir.
+
 - Yönetilen araç listesi depo kökündeki `catalog.toml` dosyasından okunur.
 
 ## Mimari ve crate yaklaşımı
 
-- Sorumlulukları olabildiğince ayrı ve dar kapsamlı Cargo crate'leri olarak ayır; bu ayrım derleme hızını, bağımsız test edilebilirliği ve paralel worktree çalışmasını korur.
+---
+
+**Sorumlulukları olabildiğince ayrı ve dar kapsamlı Cargo crate'leri olarak ayır.**
+
+- Bu ayrım derleme hızını, bağımsız test edilebilirliği ve paralel worktree çalışmasını korur.
+
 - İş mantığı, işletim sistemi yolları, durum yönetimi ve kurulum motoru arayüzden bağımsız saf Rust crate'lerinde yaşar; UI çerçevesi bağımlılığı yalnızca uygulama kabuğunda (`launcher-app`) bulunur.
+
 - Bağımlılıklar tek yönde aşağı akar; çekirdek crate'ler arayüz katmanını bilmez.
+
 - Yeni bir crate, trait veya dış bağımlılık eklemeden önce karşılayacağı somut ihtiyacı doğrula.
 
 ## Arayüz ve yerel güvenlik sınırları
 
-- Arayüz değişikliklerinde `docs/` altındaki güncel tasarım tarifini ve kullanılan UI kitinin kendi kural rehberlerini (`gpui-kit`, `gpui-kit-design-guides`) esas al; API'leri tahmin etme, kaynaktan doğrula.
+---
+
+**Arayüz değişikliklerinde güncel tasarım tarifini ve UI kitinin kendi rehberlerini esas al.**
+
+- `gpui-kit` ve `gpui-kit-design-guides` kurallarına uy; API'leri tahmin etme, kaynaktan doğrula.
+
 - Bileşen kodlarına ham renk değeri gömme; tema ve vurgu renklerini tek tema katmanından oku.
-- Uygulama yalnızca kendi yönettiği kaynak, ayar ve bağlantı alanlarına yazar; kullanıcının kendi geliştirme klasörlerine veya mevcut gerçek dosya/dizinlerine dokunmaz.
+
+- Uygulama yalnızca kendi yönettiği kaynak, ayar ve bağlantı alanlarına yazar; kullanıcının geliştirme klasörlerine veya mevcut gerçek dosya/dizinlerine dokunmaz.
+
 - Platform farklarını (yollar, önkoşullar, bağlantılar) dar platform sınırında izole et.
+
+## Rust skill akışı
+
+---
+
+**Değişikliğin bulunduğu aşamaya göre `clean-skillcraft` içindeki ilgili Rust skill'ini kullan.**
+
+| Aşama | Skill | Ne yapar? |
+|---|---|---|
+| Yönlendirme | `rust-next-step` | Değişikliğin nerede durduğunu ve sırada hangi skill'in olduğunu söyler; önerip durur. |
+| Araştırma ve tasarım | `rust-thinking-before-coding` | Kodu, testleri ve proje kaynaklarını inceler; iş mantığını kontrol edip tasarım önerir. |
+| Planlama | `rust-planner` | İş sırası, Green denetimleri ve zorunlu refactor noktalarıyla kompakt bir plan hazırlar; onay için durur. |
+| Plan inceleme | `rust-plan-review` | Planı bağımsız inceleyicilerle dosya değiştirmeden kaynaklar, worktree, kabul testleri ve refactor açısından denetler. |
+| Koordinasyon | `rust-orchestrator` | Onaylı planı seçili worktree ve çatışma kuralına göre doğrulama ve birleştirmeye kadar yönetir. |
+| Uygulama | `rust-developer` | Onaylı bir işi veya atanan Red/Green adımını uygular; Green içinde doğrular ve planlı refactor noktalarına uyar. |
+| İyileştirme | `rust-refactoring` | Yeşil testler üzerinde üretim kodunu ve testleri tam kontrol listesi ve proje kaynaklarıyla refactor eder. |
+
+- Ortak Clean Code kuralları ve test/refactoring ilkeleri gerektiğinde `clean-code-*` skill'lerinden desteklenir.
+
+- Arayüz ekranları ve bileşen kararları için `gpui-kit` ve `gpui-kit-design-guides` birlikte uygulanır.
 
 ## Geliştirme süreci ve Git disiplini
 
-- Planlama, geliştirme ve refactoring adımlarında ilgili Clean Code ve Rust skill setlerinden (`rust-thinking-before-coding`, `rust-planner`, `rust-developer`, `rust-refactoring`, `rust-orchestrator`, `clean-code-*`) yararlan.
-- Değişiklikleri küçük, test güdümlü ve kendi başına incelenebilir adımlarla ilerlet; çekirdek davranışı UI açmadan birim ve geçici yerel git repo testleriyle doğrula.
+---
+
+**Değişiklikleri küçük, test güdümlü ve kendi başına incelenebilir adımlarla ilerlet.**
+
+- Çekirdek davranışı UI açmadan birim ve geçici yerel git repo testleriyle doğrula.
+
 - Bağımsız işlerde paralel worktree kullan; dal ve worktree adlarını açık ve konuya özel seç (`feat/...`, `fix/...`, `refactor/...`). Dal veya worktree adlarında kullanıcı adı yer almaz.
+
 - Commit mesajlarını Conventional Commits biçiminde tut (en çok 72 karakter, sonda nokta yok).
 
 ## Doğrulama
 
-Her değişiklik sonunda depo kökünde şu dört kontrolün hatasız ve uyarısız geçtiğini doğrula:
+---
+
+**Her değişiklik sonunda depo kökünde şu dört kontrolün hatasız ve uyarısız geçtiğini doğrula.**
 
 - `cargo check --locked`
+
 - `cargo fmt --all -- --check`
+
 - `cargo clippy --locked --all-targets -- -D warnings`
+
 - `cargo test --locked`
