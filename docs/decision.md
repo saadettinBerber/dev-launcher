@@ -4,7 +4,7 @@
 
 **Geliştirme dili** Rust
 
-**19 Aralık 2026** · `D1-saadettinBerber`, `D2-saadettinBerber`, `D3-saadettinBerber`, `R1` ve `D4-saadettinBerber` tamamlandı. `D5-saadettinBerber` (`feat/gpui-desktop-app`) sıradadır.
+**19 Aralık 2026** · `D1-saadettinBerber`–`D5-saadettinBerber` ve `R1` tamamlandı. `R2` final refactor sıradadır.
 
 ## Kaynaklar
 
@@ -49,7 +49,7 @@
 | `D2-saadettinBerber` — `launcher-platform` (OS dizinleri ve önkoşullar) | macOS/Linux/Windows varsayılan `sources/`, `config/`, `bin/` ve `knowledge-bank/` yolları çözülür; `git`/`cargo`/`node`/`dsh` önkoşul kontrolü ve symlink işlemleri birim testlerle doğrulanır. | Tamamlandı |
 | `D3-saadettinBerber` — `launcher-catalog` (manifest, durum ve SHA kontrolü) | `catalog.toml`, `installed.json` ve `settings.json` (araç bazlı `auto_update`) okunur/yazılır; yerel ve uzak commit `SHA` karşılaştırması birim testlerle doğrulanır. | Tamamlandı |
 | `D4-saadettinBerber` — `launcher-installer` (kurulum, güncelleme ve temizlik) | `cargo_bin`, `knowledge_repo` ve `script_tool` adaptörleri çalışır; derleme sonrası `target/` otomatik temizlenir; geçici yerel git repolarıyla entegrasyon testleri geçer. | Tamamlandı |
-| `D5-saadettinBerber` — `launcher-app` (`gpui-kit` arayüzü ve ikon) | Masaüstü penceresi (tray olmadan, uygulama ikonuyla) açılır; filtreler (*Tümü / Yüklü / Eksik / Güncelleme Var*), tek tık kur/güncelle, araç bazlı `auto_update`, canlı log ve Ayarlar çalışır. | Bekliyor |
+| `D5-saadettinBerber` — `launcher-app` (`gpui-kit` arayüzü ve ikon) | Masaüstü penceresi (tray olmadan, uygulama ikonuyla) açılır; filtreler (*Tümü / Yüklü / Eksik / Güncelleme Var*), tek tık kur/güncelle, araç bazlı `auto_update`, canlı log ve Ayarlar çalışır. | Tamamlandı |
 
 ## Çalışma sırası
 
