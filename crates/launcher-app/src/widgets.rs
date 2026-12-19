@@ -10,6 +10,7 @@ use gpui_kit::{
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
+        tooltip::Tooltip,
     },
     div, img, px,
 };
@@ -420,6 +421,23 @@ pub fn action_button_sized<F>(
 where
     F: Fn(&mut Window, &mut App) + 'static,
 {
+    action_button_sized_with_tooltip(id, label, kind, min_width, height, None, palette, on_click)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn action_button_sized_with_tooltip<F>(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    kind: ButtonKind,
+    min_width: Option<f32>,
+    height: f32,
+    tooltip: Option<String>,
+    palette: &ThemePalette,
+    on_click: F,
+) -> AnyElement
+where
+    F: Fn(&mut Window, &mut App) + 'static,
+{
     let text = label.into();
     let (bg, fg, border) = button_colors(kind, palette);
     let hover_bg = match kind {
@@ -452,6 +470,10 @@ where
 
     if let Some(width) = min_width {
         btn = btn.min_w(px(width));
+    }
+
+    if let Some(tip) = tooltip {
+        btn = btn.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
     }
 
     btn.into_any_element()

@@ -66,12 +66,13 @@ pub fn render_global_header(
             move |_, cx| e_guide.update(cx, |this, cx| this.open_guide(cx)),
         ));
 
-    let active_search_input = if guide_active {
-        app.guide_search_input()
-    } else {
-        app.search_input()
+    let active_search_input = match active_screen {
+        ActiveScreen::Tools => app.search_input(),
+        ActiveScreen::Settings => app.settings_search_input(),
+        ActiveScreen::Guide => app.guide_search_input(),
     };
-    let guide_has_query = guide_active && !active_search_input.read(cx).value().trim().is_empty();
+    let show_clear_search = (guide_active || settings_active)
+        && !active_search_input.read(cx).value().trim().is_empty();
     let mut search_bar = div()
         .flex_1()
         .max_w(px(420.0))
@@ -81,7 +82,7 @@ pub fn render_global_header(
         .rounded(px(4.0))
         .bg(palette.surface_inset)
         .border_1()
-        .border_color(if guide_has_query {
+        .border_color(if show_clear_search {
             palette.accent_fill
         } else {
             palette.border_subtle
@@ -96,11 +97,16 @@ pub fn render_global_header(
                 .child(Input::new(active_search_input).appearance(false)),
         );
 
-    if guide_has_query {
+    if show_clear_search {
         let e_clear = cx.entity().clone();
+        let clear_id = if settings_active {
+            "settings-header-clear-search"
+        } else {
+            "guide-header-clear-search"
+        };
         search_bar = search_bar.child(
             div()
-                .id("guide-header-clear-search")
+                .id(clear_id)
                 .cursor_pointer()
                 .px(px(8.0))
                 .h(px(20.0))
@@ -118,7 +124,13 @@ pub fn render_global_header(
                     move |style| style.bg(hover_bg)
                 })
                 .on_click(move |_, window, cx| {
-                    e_clear.update(cx, |this, cx| this.clear_guide_search(window, cx));
+                    e_clear.update(cx, |this, cx| {
+                        if settings_active {
+                            this.clear_settings_search(window, cx);
+                        } else {
+                            this.clear_guide_search(window, cx);
+                        }
+                    });
                 })
                 .child("Sil"),
         );

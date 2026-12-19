@@ -36,7 +36,8 @@ use crate::guide::{
 use crate::state::{
     ActiveScreen, BUILD_SHA, BUILD_VERSION, LogEntry, LogLevel, SELF_UPDATE_TOOL_ID,
     SelfUpdateUiState, SettingsSection, ToolBadgeKind, ToolFilter, ToolRuntime, classify_log_line,
-    compute_counts, initial_runtimes, is_log_tool_active, matches_search, short_sha,
+    compute_counts, initial_runtimes, is_log_tool_active, matches_search,
+    matching_settings_sections, short_sha,
 };
 use crate::theme::{
     AccentPreset, ThemePalette, apply_to_gpui_theme, format_hex_color, parse_hex_color,
@@ -94,6 +95,7 @@ pub struct LauncherApp {
     self_update_stage: Option<String>,
     cancel_flags: BTreeMap<String, Arc<AtomicBool>>,
     search_input: Entity<InputState>,
+    settings_search_input: Entity<InputState>,
     guide_search_input: Entity<InputState>,
     hex_input: Entity<InputState>,
     sources_input: Entity<InputState>,
@@ -103,6 +105,7 @@ pub struct LauncherApp {
     editor: ToolEditorState,
     editor_loaded: bool,
     _search_subscription: Subscription,
+    _settings_search_subscription: Subscription,
     _guide_search_subscription: Subscription,
     _name_subscription: Subscription,
     _id_subscription: Subscription,
@@ -128,6 +131,14 @@ impl LauncherApp {
                 cx.notify();
             }
         });
+        let settings_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Ayarlarda ara…"));
+        let settings_search_subscription =
+            cx.subscribe(&settings_search_input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
         let guide_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Soru veya kavram ara…"));
         let guide_search_subscription =
@@ -211,6 +222,7 @@ impl LauncherApp {
             self_update_stage: None,
             cancel_flags: BTreeMap::new(),
             search_input,
+            settings_search_input,
             guide_search_input,
             hex_input,
             sources_input,
@@ -220,6 +232,7 @@ impl LauncherApp {
             editor,
             editor_loaded: false,
             _search_subscription: search_subscription,
+            _settings_search_subscription: settings_search_subscription,
             _guide_search_subscription: guide_search_subscription,
             _name_subscription: name_subscription,
             _id_subscription: id_subscription,
@@ -445,6 +458,16 @@ impl LauncherApp {
 
     pub fn search_input(&self) -> &Entity<InputState> {
         &self.search_input
+    }
+
+    pub fn settings_search_input(&self) -> &Entity<InputState> {
+        &self.settings_search_input
+    }
+
+    pub fn clear_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
     }
 
     pub fn guide_search_input(&self) -> &Entity<InputState> {
@@ -1415,6 +1438,9 @@ impl LauncherApp {
             return;
         }
 
+        let action_log = self
+            .runtime_for(tool_id)
+            .action_log_start_message(spec.kind());
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flags.insert(tool_id.to_owned(), cancel.clone());
         if let Some(rt) = self.runtimes.get_mut(tool_id) {
@@ -1426,10 +1452,7 @@ impl LauncherApp {
         self.push_log(
             tool_id,
             LogLevel::Info,
-            &format!(
-                "Harici dizinde güncelleme başlatıldı: {}",
-                external_path.display()
-            ),
+            &format!("{action_log} ({})", external_path.display()),
         );
         cx.notify();
 
@@ -1562,6 +1585,9 @@ impl LauncherApp {
             return;
         }
 
+        let action_log = self
+            .runtime_for(tool_id)
+            .action_log_start_message(spec.kind());
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flags.insert(tool_id.to_owned(), cancel.clone());
         if let Some(rt) = self.runtimes.get_mut(tool_id) {
@@ -1570,7 +1596,7 @@ impl LauncherApp {
             rt.stage_line = Some("Hazırlanıyor…".to_owned());
         }
         self.selected_log_tool = Some(tool_id.to_owned());
-        self.push_log(tool_id, LogLevel::Info, "Kurulum/güncelleme başlatıldı.");
+        self.push_log(tool_id, LogLevel::Info, action_log);
         cx.notify();
 
         let paths = self.workspace.paths().clone();
@@ -1734,6 +1760,15 @@ impl LauncherApp {
             && !self.guide_search_input.read(cx).value().trim().is_empty()
         {
             self.clear_guide_search(window, cx);
+        } else if self.active_screen == ActiveScreen::Settings
+            && !self
+                .settings_search_input
+                .read(cx)
+                .value()
+                .trim()
+                .is_empty()
+        {
+            self.clear_settings_search(window, cx);
         } else if self.active_screen == ActiveScreen::Settings {
             self.close_settings(cx);
         }
@@ -1745,10 +1780,10 @@ impl LauncherApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = if self.active_screen == ActiveScreen::Guide {
-            &self.guide_search_input
-        } else {
-            &self.search_input
+        let target = match self.active_screen {
+            ActiveScreen::Tools => &self.search_input,
+            ActiveScreen::Settings => &self.settings_search_input,
+            ActiveScreen::Guide => &self.guide_search_input,
         };
         target.update(cx, |input, cx| input.focus(window, cx));
     }
@@ -1775,7 +1810,8 @@ impl Render for LauncherApp {
             .flex_col();
         match self.active_screen {
             ActiveScreen::Settings => {
-                body = body.child(render_settings_view(self, &palette, cx));
+                let query = self.settings_search_input.read(cx).value().to_string();
+                body = body.child(render_settings_view(self, &query, &palette, cx));
             }
             ActiveScreen::Guide => {
                 let query = self.guide_search_input.read(cx).value().to_string();
@@ -1869,6 +1905,26 @@ impl Render for LauncherApp {
                 )
             };
             render_status_bar_with_summary(summary, self.log_open, &palette, cx).into_any_element()
+        } else if self.active_screen == ActiveScreen::Settings {
+            let query = self.settings_search_input.read(cx).value().to_string();
+            let trimmed = query.trim();
+            if trimmed.is_empty() {
+                render_status_bar(&self.last_check_label, counts, self.log_open, &palette, cx)
+                    .into_any_element()
+            } else {
+                let matches = matching_settings_sections(
+                    trimmed,
+                    self.workspace.catalog().tools(),
+                    &self.prerequisites,
+                )
+                .len();
+                let summary = format!(
+                    "{matches} / {} BÖLÜM EŞLEŞTİ  ·  FİLTRE: \"{trimmed}\"  ·  ESC: ARAMAYI TEMİZLE",
+                    SettingsSection::ALL.len()
+                );
+                render_status_bar_with_summary(summary, self.log_open, &palette, cx)
+                    .into_any_element()
+            }
         } else {
             render_status_bar(&self.last_check_label, counts, self.log_open, &palette, cx)
                 .into_any_element()

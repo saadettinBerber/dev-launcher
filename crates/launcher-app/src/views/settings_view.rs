@@ -7,7 +7,8 @@ use launcher_catalog::ThemePreference;
 use crate::app::LauncherApp;
 use crate::state::{
     BUILD_SHA, BUILD_VERSION, SELF_UPDATE_TOOL_ID, SelfUpdateUiState, SettingsSection,
-    format_build_version, format_candidate_summary, format_up_to_date_source, format_update_source,
+    effective_settings_section, format_build_version, format_candidate_summary,
+    format_up_to_date_source, format_update_source, matching_settings_sections,
 };
 use crate::theme::{AccentPreset, ThemePalette};
 use crate::views::catalog_settings::render_tools_catalog_section;
@@ -18,6 +19,7 @@ use crate::widgets::{
 
 pub fn render_settings_view(
     app: &LauncherApp,
+    query: &str,
     palette: &ThemePalette,
     cx: &mut Context<LauncherApp>,
 ) -> impl IntoElement {
@@ -40,68 +42,71 @@ pub fn render_settings_view(
                 .child("AYARLAR"),
         );
 
-    let active_section = app.settings_section();
+    let matching = matching_settings_sections(query, app.catalog().tools(), app.prerequisites());
+    let displayed = effective_settings_section(app.settings_section(), &matching);
     let has_self_update = app.self_update_state().header_pill_label().is_some();
-    for section in SettingsSection::ALL {
-        let selected = *section == active_section;
-        let sec = *section;
-        let mut item = div()
-            .id(gpui_kit::ElementId::Name(
-                format!("sec-{}", sec.label()).into(),
-            ))
-            .cursor_pointer()
-            .px(px(12.0))
-            .h(px(34.0))
-            .rounded(px(4.0))
-            .bg(if selected {
-                palette.surface_card
-            } else {
-                palette.surface_canvas
-            })
-            .border_1()
-            .border_color(if selected {
-                palette.border_subtle
-            } else {
-                palette.surface_canvas
-            })
-            .flex()
-            .items_center()
-            .justify_between()
-            .text_size(px(13.0))
-            .font_weight(if selected {
-                gpui_kit::FontWeight::MEDIUM
-            } else {
-                gpui_kit::FontWeight::NORMAL
-            })
-            .text_color(if selected {
-                palette.text_primary
-            } else {
-                palette.text_secondary
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.set_settings_section(sec, window, cx);
-            }))
-            .child(sec.label());
-        if sec == SettingsSection::About && has_self_update {
-            item = item.child(
-                div()
-                    .w(px(6.0))
-                    .h(px(6.0))
-                    .rounded(px(3.0))
-                    .bg(palette.status_warning),
-            );
+    if matching.is_empty() {
+        sidebar = sidebar.child(
+            div()
+                .px(px(10.0))
+                .py(px(6.0))
+                .text_size(px(12.0))
+                .text_color(palette.text_secondary)
+                .child("Eşleşme yok"),
+        );
+    } else {
+        for section in &matching {
+            let selected = Some(*section) == displayed;
+            let sec = *section;
+            let mut item = div()
+                .id(gpui_kit::ElementId::Name(
+                    format!("sec-{}", sec.label()).into(),
+                ))
+                .cursor_pointer()
+                .px(px(12.0))
+                .h(px(34.0))
+                .rounded(px(4.0))
+                .bg(if selected {
+                    palette.surface_card
+                } else {
+                    palette.surface_canvas
+                })
+                .border_1()
+                .border_color(if selected {
+                    palette.border_subtle
+                } else {
+                    palette.surface_canvas
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(13.0))
+                .font_weight(if selected {
+                    gpui_kit::FontWeight::MEDIUM
+                } else {
+                    gpui_kit::FontWeight::NORMAL
+                })
+                .text_color(if selected {
+                    palette.text_primary
+                } else {
+                    palette.text_secondary
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_settings_section(sec, window, cx);
+                }))
+                .child(sec.label());
+            if sec == SettingsSection::About && has_self_update {
+                item = item.child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded(px(3.0))
+                        .bg(palette.status_warning),
+                );
+            }
+            sidebar = sidebar.child(item);
         }
-        sidebar = sidebar.child(item);
     }
-
-    let section_body = match active_section {
-        SettingsSection::Appearance => render_appearance_section(app, palette, cx),
-        SettingsSection::Tools => render_tools_catalog_section(app, palette, cx),
-        SettingsSection::Sources => render_sources_section(app, palette, cx),
-        SettingsSection::AutoUpdate => render_auto_update_section(app, palette, cx),
-        SettingsSection::Prerequisites => render_prerequisites_section(app, palette, cx),
-        SettingsSection::About => render_about_section(app, palette, cx),
-    };
 
     let mut content = div()
         .id("settings-scroll-body")
@@ -112,13 +117,50 @@ pub fn render_settings_view(
         .p(px(24.0))
         .flex()
         .flex_col()
-        .gap(px(16.0))
-        .child(settings_card(palette, section_body));
+        .gap(px(16.0));
 
-    if active_section == SettingsSection::Sources {
+    if let Some(active_section) = displayed {
+        let section_body = match active_section {
+            SettingsSection::Appearance => render_appearance_section(app, palette, cx),
+            SettingsSection::Tools => render_tools_catalog_section(app, query, palette, cx),
+            SettingsSection::Sources => render_sources_section(app, palette, cx),
+            SettingsSection::AutoUpdate => render_auto_update_section(app, palette, cx),
+            SettingsSection::Prerequisites => render_prerequisites_section(app, palette, cx),
+            SettingsSection::About => render_about_section(app, palette, cx),
+        };
+        content = content.child(settings_card(palette, section_body));
+
+        if active_section == SettingsSection::Sources {
+            content = content.child(settings_card(
+                palette,
+                render_discovery_section(app, palette, cx),
+            ));
+        }
+    } else {
+        let trimmed = query.trim();
+        let e_clear = cx.entity().clone();
         content = content.child(settings_card(
             palette,
-            render_discovery_section(app, palette, cx),
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(palette.text_secondary)
+                        .child(format!("\"{trimmed}\" ile eşleşen ayar bulunamadı.")),
+                )
+                .child(action_button(
+                    "btn-clear-settings-search",
+                    "Aramayı Temizle",
+                    ButtonKind::Inset,
+                    palette,
+                    move |window, cx| {
+                        e_clear.update(cx, |this, cx| this.clear_settings_search(window, cx));
+                    },
+                )),
         ));
     }
 

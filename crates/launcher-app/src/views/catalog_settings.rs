@@ -8,6 +8,7 @@ use launcher_catalog::{ToolKind, ToolOrigin};
 
 use crate::app::LauncherApp;
 use crate::editor::ToolEditorMode;
+use crate::state::matches_search;
 use crate::theme::ThemePalette;
 use crate::widgets::{ButtonKind, action_button, industrial_switch, tool_icon_badge};
 
@@ -20,6 +21,7 @@ const KIND_OPTIONS: &[(ToolKind, &str)] = &[
 
 pub fn render_tools_catalog_section(
     app: &LauncherApp,
+    query: &str,
     palette: &ThemePalette,
     cx: &mut Context<LauncherApp>,
 ) -> Div {
@@ -82,7 +84,7 @@ pub fn render_tools_catalog_section(
         );
     }
 
-    let list_panel = render_tool_list_panel(app, palette, cx);
+    let list_panel = render_tool_list_panel(app, query, palette, cx);
     let form_panel = render_tool_editor_form(app, palette, cx);
 
     body.child(
@@ -99,6 +101,7 @@ pub fn render_tools_catalog_section(
 
 fn render_tool_list_panel(
     app: &LauncherApp,
+    query: &str,
     palette: &ThemePalette,
     cx: &mut Context<LauncherApp>,
 ) -> Div {
@@ -161,7 +164,23 @@ fn render_tool_list_panel(
         );
     }
 
-    for spec in app.catalog().tools() {
+    let all_tools = app.catalog().tools();
+    let trimmed = query.trim();
+    let matched: Vec<_> = if trimmed.is_empty() {
+        Vec::new()
+    } else {
+        all_tools
+            .iter()
+            .filter(|spec| matches_search(spec, trimmed))
+            .collect()
+    };
+    let visible_tools: Vec<_> = if matched.is_empty() {
+        all_tools.iter().collect()
+    } else {
+        matched
+    };
+
+    for spec in visible_tools {
         let id = spec.id().to_owned();
         let selected = selected_id == Some(spec.id());
         let origin = app

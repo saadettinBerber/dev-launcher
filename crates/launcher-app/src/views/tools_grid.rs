@@ -5,8 +5,8 @@ use crate::app::LauncherApp;
 use crate::state::{ToolBadgeKind, ToolRuntime, display_description, tool_kind_label};
 use crate::theme::ThemePalette;
 use crate::widgets::{
-    BadgePopover, ButtonKind, action_button_sized, indeterminate_bar, industrial_switch,
-    status_badge_popover, tool_icon_badge, tool_more_menu,
+    BadgePopover, ButtonKind, action_button_sized, action_button_sized_with_tooltip,
+    indeterminate_bar, industrial_switch, status_badge_popover, tool_icon_badge, tool_more_menu,
 };
 
 pub fn render_tools_grid(
@@ -268,23 +268,25 @@ fn render_tool_card(
         );
     }
 
-    let mut actions = div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .child(action_button_sized(
-            gpui_kit::ElementId::Name(format!("card-act-{}", spec.id()).into()),
-            runtime.primary_action_label(spec.kind()),
-            action_kind,
-            Some(if runtime.building { 128.0 } else { 196.0 }),
-            34.0,
-            palette,
-            move |_, cx| {
-                e_action.update(cx, |this, cx| {
-                    this.handle_primary_tool_action(&id_action, cx);
-                });
-            },
-        ));
+    let mut actions =
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(action_button_sized_with_tooltip(
+                gpui_kit::ElementId::Name(format!("card-act-{}", spec.id()).into()),
+                runtime.primary_action_label(spec.kind()),
+                action_kind,
+                Some(if runtime.building { 128.0 } else { 196.0 }),
+                34.0,
+                Some(runtime.primary_action_tooltip(spec.kind()).to_owned()),
+                palette,
+                move |_, cx| {
+                    e_action.update(cx, |this, cx| {
+                        this.handle_primary_tool_action(&id_action, cx);
+                    });
+                },
+            ));
 
     if runtime.building {
         actions = actions.child(action_button_sized(

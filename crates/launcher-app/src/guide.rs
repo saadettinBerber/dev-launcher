@@ -283,6 +283,31 @@ pub const GUIDE_ENTRIES: &[GuideEntry] = &[
         ],
     },
     GuideEntry {
+        id: "card-action-buttons",
+        category: GuideCategory::Updates,
+        tag: "EYLEMLER",
+        question: "Kartlardaki Eşitle, Yeniden Kur, Güncelle ve Yönetime Al düğmeleri ne yapar?",
+        answer: "Güncelle yalnızca yeni commit varsa aracı son sürüme çeker. Araç zaten güncelse bilgi depolarında Eşitle (depoyu kontrol edip kb bağlantısını yeniler), derlenen araçlarda Yeniden Kur (sıfırdan yeniden derler/kurar) görünür; her iki durumda da araç zaten hazırdır. Yönetime Al ise sistemde bulunan harici bir ikiliyi silmeden depoyu sources/ dizinine alıp yönetime geçirir.",
+        chips: &[
+            GuideChip {
+                text: "Eşitle",
+                tone: GuideChipTone::Neutral,
+            },
+            GuideChip {
+                text: "Yeniden Kur",
+                tone: GuideChipTone::Neutral,
+            },
+            GuideChip {
+                text: "Güncelle",
+                tone: GuideChipTone::Warning,
+            },
+            GuideChip {
+                text: "Yönetime Al",
+                tone: GuideChipTone::Neutral,
+            },
+        ],
+    },
+    GuideEntry {
         id: "auto-update-and-prereqs",
         category: GuideCategory::Updates,
         tag: "GÜNCELLEME",
@@ -399,7 +424,7 @@ mod tests {
     #[test]
     fn entries_have_unique_ids_and_non_empty_content() {
         let mut ids = BTreeSet::new();
-        assert_eq!(GUIDE_ENTRIES.len(), 12);
+        assert_eq!(GUIDE_ENTRIES.len(), 13);
         assert_eq!(GUIDE_CONCEPTS.len(), 4);
 
         for entry in GUIDE_ENTRIES {

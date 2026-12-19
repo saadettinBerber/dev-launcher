@@ -6,8 +6,10 @@ use launcher_catalog::{
     ExternalInstallation, ExternalSource, ExternalVersionState, InstalledState, ToolKind, ToolSpec,
     ToolStatus,
 };
+use launcher_platform::PrerequisiteStatus;
 use launcher_self_update::{UpToDateChannel, UpdateChannel};
 
+use crate::guide::fold_turkish_lower;
 use crate::theme::ThemePalette;
 use crate::widgets::ButtonKind;
 
@@ -184,6 +186,82 @@ impl SettingsSection {
             Self::Prerequisites => "Sistem Önkoşulları",
             Self::About => "Hakkında",
         }
+    }
+
+    fn search_keywords(self) -> &'static str {
+        match self {
+            Self::Appearance => {
+                "görünüm renk tema modu sistem koyu açık vurgu rengi mavi zümrüt kehribar mercan mor grafit hex kontrast canlı önizleme"
+            }
+            Self::Tools => {
+                "araçlar katalog yeni araç repo url dal branch simge görsel ikon monogram kurulum komutu post_install harici yol varsayılana dön user_catalog.json"
+            }
+            Self::Sources => {
+                "kaynak dizini sources otomatik keşif tarama klasörleri discovery_dirs harici git fast-forward"
+            }
+            Self::AutoUpdate => {
+                "otomatik güncelleme kontrol aralığı 15 dk 30 dk 60 dk kapalı derleme sonrası target klasörünü temizle cargo clean clean_target"
+            }
+            Self::Prerequisites => "sistem önkoşulları önkoşulları tara path hazır eksik",
+            Self::About => {
+                "hakkında sürüm güncelleme kontrol et yeniden başlat github release kaynaktan derleme ayar dosyası kurulum kaydı kullanıcı kataloğu settings.json installed.json user_catalog.json dev-launcher"
+            }
+        }
+    }
+}
+
+pub fn matching_settings_sections(
+    query: &str,
+    tools: &[ToolSpec],
+    prerequisites: &[PrerequisiteStatus],
+) -> Vec<SettingsSection> {
+    let needle = fold_turkish_lower(query.trim());
+    if needle.is_empty() {
+        return SettingsSection::ALL.to_vec();
+    }
+
+    SettingsSection::ALL
+        .iter()
+        .copied()
+        .filter(|section| settings_section_matches(*section, &needle, tools, prerequisites))
+        .collect()
+}
+
+fn settings_section_matches(
+    section: SettingsSection,
+    needle: &str,
+    tools: &[ToolSpec],
+    prerequisites: &[PrerequisiteStatus],
+) -> bool {
+    if fold_turkish_lower(section.label()).contains(needle)
+        || fold_turkish_lower(section.search_keywords()).contains(needle)
+    {
+        return true;
+    }
+
+    match section {
+        SettingsSection::Tools => tools.iter().any(|spec| {
+            fold_turkish_lower(spec.name()).contains(needle)
+                || fold_turkish_lower(spec.id()).contains(needle)
+                || fold_turkish_lower(spec.description()).contains(needle)
+                || fold_turkish_lower(spec.repo()).contains(needle)
+        }),
+        SettingsSection::Prerequisites => prerequisites.iter().any(|status| {
+            fold_turkish_lower(status.name()).contains(needle)
+                || fold_turkish_lower(status.version().unwrap_or("")).contains(needle)
+        }),
+        _ => false,
+    }
+}
+
+pub fn effective_settings_section(
+    active: SettingsSection,
+    matching: &[SettingsSection],
+) -> Option<SettingsSection> {
+    if matching.contains(&active) {
+        Some(active)
+    } else {
+        matching.first().copied()
     }
 }
 
@@ -406,7 +484,7 @@ impl ToolRuntime {
 
     fn status_badge_detail(&self, spec: &ToolSpec) -> BadgeDetail {
         match &self.status {
-            ToolStatus::UpToDate { commit_sha } => up_to_date_badge_detail(commit_sha),
+            ToolStatus::UpToDate { commit_sha } => up_to_date_badge_detail(commit_sha, spec.kind()),
             ToolStatus::UpdateAvailable {
                 installed_sha,
                 remote_sha,
@@ -498,6 +576,108 @@ impl ToolRuntime {
                     "Yeniden Kur"
                 }
             },
+        }
+    }
+
+    pub fn primary_action_tooltip(&self, kind: ToolKind) -> &'static str {
+        match self.badge() {
+            ToolBadgeKind::Building => "Devam eden işlemin canlı çıktısını alt log panelinde açar.",
+            ToolBadgeKind::Error => {
+                if self.is_external_git_updatable() {
+                    "Son başarısız harici güncelleme işlemini yeniden dener."
+                } else {
+                    "Son başarısız kurulum/güncelleme işlemini yeniden dener."
+                }
+            }
+            ToolBadgeKind::MissingPrereq => {
+                "Eksik sistem önkoşullarını PATH üzerinde yeniden tarar."
+            }
+            ToolBadgeKind::NotInstalled => match kind {
+                ToolKind::KnowledgeRepo => {
+                    "Depoyu sources/ dizinine klonlar ve kb bilgi bankasına bağlar."
+                }
+                ToolKind::CargoBin => {
+                    "Depoyu sources/ dizinine klonlar, cargo install ile derler ve PATH'e kurar."
+                }
+                ToolKind::ScriptTool => {
+                    "Depoyu sources/ dizinine klonlar ve kurulum betiğini çalıştırır."
+                }
+                ToolKind::CustomCommand => {
+                    "Depoyu sources/ dizinine klonlar ve tanımlı kurulum komutunu çalıştırır."
+                }
+            },
+            ToolBadgeKind::UpdateAvailable => match kind {
+                ToolKind::KnowledgeRepo => {
+                    "sources/ içindeki depoyu son sürüme çeker ve kb bağlantısını yeniler."
+                }
+                ToolKind::CargoBin => {
+                    "sources/ içindeki depoyu son sürüme çeker ve ikiliyi yeniden derler."
+                }
+                ToolKind::ScriptTool | ToolKind::CustomCommand => {
+                    "sources/ içindeki depoyu son sürüme çeker ve kurulum adımını çalıştırır."
+                }
+            },
+            ToolBadgeKind::External => {
+                if self.has_external_update() {
+                    match kind {
+                        ToolKind::KnowledgeRepo => {
+                            "Harici git deposunu güvenli (fast-forward) günceller ve kb bağlantısını yeniler."
+                        }
+                        ToolKind::CargoBin => {
+                            "Harici git deposunu fast-forward günceller ve ikiliyi yeniden derler (target/ temizlenmez)."
+                        }
+                        ToolKind::ScriptTool | ToolKind::CustomCommand => {
+                            "Harici git deposunu fast-forward günceller ve kurulum adımını çalıştırır."
+                        }
+                    }
+                } else if self.is_external_git_updatable() {
+                    match kind {
+                        ToolKind::KnowledgeRepo => {
+                            "Araç zaten güncel. Harici git deposunu kontrol edip kb bağlantısını yeniler."
+                        }
+                        ToolKind::CargoBin => {
+                            "Araç zaten güncel. Harici git deposundan ikiliyi zorla yeniden derler (target/ temizlenmez)."
+                        }
+                        ToolKind::ScriptTool | ToolKind::CustomCommand => {
+                            "Araç zaten güncel. Harici git deposunda kurulum adımını baştan çalıştırır."
+                        }
+                    }
+                } else {
+                    "Depoyu sources/ dizinine klonlayıp derler; mevcut sistem dosyalarını silmez."
+                }
+            }
+            ToolBadgeKind::UpToDate => match kind {
+                ToolKind::KnowledgeRepo => {
+                    "Araç zaten güncel. sources/ deposunu uzak dalla eşitleyip kb bağlantısını yeniler."
+                }
+                ToolKind::CargoBin => {
+                    "Araç zaten güncel. sources/ deposundan ikiliyi sıfırdan yeniden derler ve kurar."
+                }
+                ToolKind::ScriptTool | ToolKind::CustomCommand => {
+                    "Araç zaten güncel. sources/ deposunda kurulum adımını baştan çalıştırır."
+                }
+            },
+        }
+    }
+
+    pub fn action_log_start_message(&self, kind: ToolKind) -> &'static str {
+        match self.badge() {
+            ToolBadgeKind::NotInstalled => "Kurulum başlatıldı.",
+            ToolBadgeKind::UpdateAvailable => "Güncelleme başlatıldı.",
+            ToolBadgeKind::External if self.has_external_update() => "Güncelleme başlatıldı.",
+            ToolBadgeKind::External if !self.is_external_git_updatable() => {
+                "Yönetime alma (sources/) başlatıldı."
+            }
+            ToolBadgeKind::UpToDate | ToolBadgeKind::External => match kind {
+                ToolKind::KnowledgeRepo => "Eşitleme başlatıldı.",
+                ToolKind::CargoBin | ToolKind::ScriptTool | ToolKind::CustomCommand => {
+                    "Yeniden kurulum başlatıldı."
+                }
+            },
+            ToolBadgeKind::Error => "İşlem yeniden deneniyor.",
+            ToolBadgeKind::Building | ToolBadgeKind::MissingPrereq => {
+                "Kurulum/güncelleme başlatıldı."
+            }
         }
     }
 
@@ -706,7 +886,15 @@ fn missing_prereq_badge_detail(missing: &str) -> BadgeDetail {
     )
 }
 
-fn up_to_date_badge_detail(commit_sha: &str) -> BadgeDetail {
+fn up_to_date_badge_detail(commit_sha: &str, kind: ToolKind) -> BadgeDetail {
+    let hint = match kind {
+        ToolKind::KnowledgeRepo => {
+            "Araç zaten güncel. Bağlantıyı yenilemek için “Eşitle” düğmesini kullanabilirsin."
+        }
+        ToolKind::CargoBin | ToolKind::ScriptTool | ToolKind::CustomCommand => {
+            "Araç zaten güncel. Zorla yeniden derlemek gerekirse “Yeniden Kur” düğmesini kullan."
+        }
+    };
     BadgeDetail::new(
         "Yüklü ve güncel",
         vec![
@@ -714,7 +902,7 @@ fn up_to_date_badge_detail(commit_sha: &str) -> BadgeDetail {
             BadgeDetailRow::mono("Sürüm", short_sha(commit_sha), BadgeDetailTone::Success),
             BadgeDetailRow::plain("Kontrol", "Uzak dal ile eşleşiyor", BadgeDetailTone::Muted),
         ],
-        None,
+        Some(hint.to_owned()),
     )
 }
 
@@ -1085,9 +1273,10 @@ pub fn initial_runtimes(
 #[cfg(test)]
 mod tests {
     use super::{
-        BadgeDetail, SELF_UPDATE_TOOL_ID, SelfUpdateUiState, ToolBadgeKind, ToolFilter,
-        ToolRuntime, compute_counts, format_build_version, format_update_source, initial_runtimes,
-        is_log_tool_active, matches_search, short_display_path, short_sha,
+        BadgeDetail, SELF_UPDATE_TOOL_ID, SelfUpdateUiState, SettingsSection, ToolBadgeKind,
+        ToolFilter, ToolRuntime, compute_counts, effective_settings_section, format_build_version,
+        format_update_source, initial_runtimes, is_log_tool_active, matches_search,
+        matching_settings_sections, short_display_path, short_sha,
     };
     use crate::theme::ThemePalette;
     use crate::widgets::ButtonKind;
@@ -1095,6 +1284,7 @@ mod tests {
         Catalog, ExternalInstallation, ExternalSource, ExternalVersionState, InstalledRecord,
         InstalledState, ToolKind, ToolStatus,
     };
+    use launcher_platform::check_prerequisites;
     use launcher_self_update::{ReleaseFallbackReason, UpToDateChannel, UpdateChannel};
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
@@ -1515,5 +1705,137 @@ mod tests {
                 .status,
             ToolStatus::NotInstalled
         );
+    }
+
+    #[test]
+    fn settings_search_matches_sections_turkish_keywords_and_dynamic_items() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let tools = catalog.tools();
+        let prereqs = check_prerequisites(&["git", "dev-launcher-missing-tool-xyz"]);
+
+        assert_eq!(
+            matching_settings_sections("", tools, &prereqs),
+            SettingsSection::ALL.to_vec()
+        );
+        assert_eq!(
+            matching_settings_sections("   ", tools, &prereqs),
+            SettingsSection::ALL.to_vec()
+        );
+
+        let appearance = matching_settings_sections("ZÜMRÜT", tools, &prereqs);
+        assert_eq!(appearance, vec![SettingsSection::Appearance]);
+
+        let tool_match = matching_settings_sections("notion-page", tools, &prereqs);
+        assert_eq!(tool_match, vec![SettingsSection::Tools]);
+
+        let prereq_match =
+            matching_settings_sections("dev-launcher-missing-tool-xyz", tools, &prereqs);
+        assert_eq!(prereq_match, vec![SettingsSection::Prerequisites]);
+
+        let clean_match = matching_settings_sections("cargo clean", tools, &prereqs);
+        assert_eq!(clean_match, vec![SettingsSection::AutoUpdate]);
+
+        assert!(matching_settings_sections("olmayan-ayar-xyz", tools, &prereqs).is_empty());
+
+        assert_eq!(
+            effective_settings_section(SettingsSection::About, &[SettingsSection::Appearance]),
+            Some(SettingsSection::Appearance)
+        );
+        assert_eq!(
+            effective_settings_section(
+                SettingsSection::Tools,
+                &[SettingsSection::Appearance, SettingsSection::Tools]
+            ),
+            Some(SettingsSection::Tools)
+        );
+        assert_eq!(
+            effective_settings_section(SettingsSection::Appearance, &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn primary_action_tooltips_and_log_messages_explain_each_state() {
+        let up_to_date = ToolRuntime {
+            status: ToolStatus::UpToDate {
+                commit_sha: SHA_OLD.to_owned(),
+            },
+            ..ToolRuntime::default()
+        };
+        assert!(
+            up_to_date
+                .primary_action_tooltip(ToolKind::KnowledgeRepo)
+                .contains("güncel")
+        );
+        assert_eq!(
+            up_to_date.action_log_start_message(ToolKind::KnowledgeRepo),
+            "Eşitleme başlatıldı."
+        );
+        assert_eq!(
+            up_to_date.action_log_start_message(ToolKind::CargoBin),
+            "Yeniden kurulum başlatıldı."
+        );
+
+        let ext_unknown = external_runtime("/opt/bin/kb", ExternalVersionState::Unknown);
+        assert!(
+            ext_unknown
+                .primary_action_tooltip(ToolKind::CargoBin)
+                .contains("silmez")
+        );
+        assert_eq!(
+            ext_unknown.action_log_start_message(ToolKind::CargoBin),
+            "Yönetime alma (sources/) başlatıldı."
+        );
+
+        let ext_outdated = external_runtime(
+            "/Users/dev/repo",
+            ExternalVersionState::UpdateAvailable {
+                local_sha: SHA_OLD.to_owned(),
+                remote_sha: SHA_NEW.to_owned(),
+            },
+        );
+        assert!(
+            ext_outdated
+                .primary_action_tooltip(ToolKind::CargoBin)
+                .contains("fast-forward")
+        );
+        assert_eq!(
+            ext_outdated.action_log_start_message(ToolKind::CargoBin),
+            "Güncelleme başlatıldı."
+        );
+
+        let ext_up_to_date = external_runtime(
+            "/Users/dev/repo",
+            ExternalVersionState::UpToDate {
+                local_sha: SHA_OLD.to_owned(),
+            },
+        );
+        assert!(
+            ext_up_to_date
+                .primary_action_tooltip(ToolKind::CargoBin)
+                .contains("target/ temizlenmez")
+        );
+        assert_eq!(
+            ext_up_to_date.action_log_start_message(ToolKind::CargoBin),
+            "Yeniden kurulum başlatıldı."
+        );
+        assert_eq!(
+            ext_up_to_date.action_log_start_message(ToolKind::KnowledgeRepo),
+            "Eşitleme başlatıldı."
+        );
+
+        let missing = ToolRuntime::default();
+        assert_eq!(
+            missing.action_log_start_message(ToolKind::CargoBin),
+            "Kurulum başlatıldı."
+        );
+
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let kb = catalog.find("kb").expect("kb exists");
+        let principles = catalog
+            .find("coding-principles")
+            .expect("coding-principles exists");
+        assert!(hint_of(&up_to_date.badge_detail(kb)).contains("Yeniden Kur"));
+        assert!(hint_of(&up_to_date.badge_detail(principles)).contains("Eşitle"));
     }
 }
