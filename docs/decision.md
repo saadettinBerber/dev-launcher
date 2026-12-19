@@ -4,12 +4,13 @@
 
 **Geliştirme dili** Rust
 
-**19 Aralık 2026** · Planlanan tüm işler (`D1-saadettinBerber`–`D5-saadettinBerber`, `R1`, `R2`) tamamlandı. v2 katmanlı kart tasarımı uygulandı.
+**19 Aralık 2026** · `D1-saadettinBerber`–`D5-saadettinBerber`, `R1`, `R2` tamamlandı; v2 katmanlı kart tasarımı uygulandı. Düzenlenebilir katalog, özel Git depoları, özel kurulum komutu ve araç simgesi/görseli (`D6-saadettinBerber`–`D8-saadettinBerber`, `R3`) uygulanıyor.
 
 ## Kaynaklar
 
 | Kaynak | Erişim | Konum |
 |---|---|---|
+| Proje kuralları | Markdown | [AGENTS.md](../AGENTS.md) |
 | Mimari tasarım | Markdown | [architecture.md](architecture.md) |
 | Araştırma ve mimari tasarım | Markdown | [research.md](plans/research.md) |
 | Karar ve plan biçimi | Markdown | `clean-skillcraft` (`skills/partials/decision-format.md`, `skills/cores/decision-management.md`) |
@@ -20,9 +21,9 @@
 ## Onaylanan mimari kararlar
 
 - **Arayüz ve platform:** Rust (Edition `2024`) + `gpui-kit = "=0.11.0"`; macOS, Windows ve Linux masaüstü uygulaması (uygulama ikonu dahil, **sistem tepsisi / tray yok**).
-- **Kapsam ve kaynak:** Yalnızca kullanıcının kendi herkese açık (`public`) GitHub repoları; üçüncü parti araçlar kapsam dışı.
-- **Katalog konumu:** `catalog.toml` doğrudan `dev-launcher` reposunun içinde tutulur. İlk araç listesi: `kb` (`knowledge-bank`), `notion-page` (`notion-styles-page`), `clean-skillcraft`, `law-of-demeter`, `coding-principles`, `clean-software-concerns`, `dsh-bridge`.
-- **Kurulum ve güncelleme modeli:** GitHub Releases yerine kaynaktan kurulum (`git clone` / `git pull --ff-only` + `cargo install --locked --force` veya repo symlink / script). Güncelleme tespiti yerel `installed.json` içindeki son kurulan Git commit kimliği (`SHA`) ile uzak `main` dalı `SHA` karşılaştırmasıyla yapılır. Derleme sonrası `target/` klasörü otomatik temizlenir (`cargo clean`).
+- **Kapsam ve kaynak:** Gömülü 7 varsayılan araca ek olarak kullanıcının erişebildiği herhangi bir Git deposu (GitHub, Bitbucket, GitLab, self-hosted; `public` veya `private`) desteklenir. Uygulama içinde token/parola saklanmaz; sistem `git` kimlik bilgileri (`ssh-agent` / OS credential helper) kullanılır ve arka plan işlemlerinin kilitlenmemesi için etkileşimsiz ortam (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, `credential.interactive=never`, `GIT_SSH_COMMAND` tanımlı değilse `BatchMode=yes`) zorunlu tutulur.
+- **Katalog konumu ve kullanıcı özelleştirmeleri:** `catalog.toml` gömülü varsayılan araç tanımlarını (`description` ve varsayılan monogram dahil) tutar. Tüm araçların (gömülü araç override'ları + kullanıcının eklediği özel araçlar) tüm alanları (ad, açıklama, repo URL, branch, kurulum türü/parametreleri, özel monogram veya görsel simge) `<config_dir>/user_catalog.json` ve `<config_dir>/icons/` altında saklanır. `settings.json` ve `installed.json` şemaları geriye dönük uyumlu kalır. Gömülü araçlar "Varsayılana Dön" ile sıfırlanabilir; kullanıcı araçları silinebilir. İlk gömülü araç listesi: `kb` (`knowledge-bank`), `notion-page` (`notion-styles-page`), `clean-skillcraft`, `law-of-demeter`, `coding-principles`, `clean-software-concerns`, `dsh-bridge`.
+- **Kurulum ve güncelleme modeli:** GitHub Releases yerine kaynaktan kurulum (`git clone` / `git fetch` + `checkout`) ve yerel `installed.json` ile uzak commit `SHA` karşılaştırması kullanılır. Mevcut `cargo_bin`, `knowledge_repo`, `script_tool` türlerine ek olarak 4. esnek tür `custom_command` (`install_command` + opsiyonel `working_dir`, `post_install`, `requires`, `binary`) eklenir. Uzak `SHA` sorgusu (`git ls-remote`) ve klon/güncelleme, her aracın düzenlenebilir `repo` URL'si ve `branch` değeri üzerinden çalışır. Derleme sonrası `target/` klasörü otomatik temizlenir (`cargo clean`).
 - **İşletim sistemine duyarlı dizinler:** Kaynak kodlar işletim sistemine göre varsayılan `sources/` dizininde (`macOS: ~/Library/Application Support/dev-launcher/sources`, `Linux: ~/.local/share/dev-launcher/sources`, `Windows: %LOCALAPPDATA%\dev-launcher\sources`) tutulur ve Ayarlar'dan değiştirilebilir; kullanıcının geliştirme klasörlerine dokunulmaz.
 - **Otomatik güncelleme:** Araç bazlı `auto_update` tercihi her bilgisayardaki yerel `settings.json` dosyasında saklanır.
 - **Workspace yapısı:** Derleme hızı ve paralel worktree çalışması için 4 crate: `launcher-platform`, `launcher-catalog`, `launcher-installer`, `launcher-app`.
@@ -50,6 +51,9 @@
 | `D3-saadettinBerber` — `launcher-catalog` (manifest, durum ve SHA kontrolü) | `catalog.toml`, `installed.json` ve `settings.json` (araç bazlı `auto_update`) okunur/yazılır; yerel ve uzak commit `SHA` karşılaştırması birim testlerle doğrulanır. | Tamamlandı |
 | `D4-saadettinBerber` — `launcher-installer` (kurulum, güncelleme ve temizlik) | `cargo_bin`, `knowledge_repo` ve `script_tool` adaptörleri çalışır; derleme sonrası `target/` otomatik temizlenir; geçici yerel git repolarıyla entegrasyon testleri geçer. | Tamamlandı |
 | `D5-saadettinBerber` — `launcher-app` (`gpui-kit` arayüzü ve ikon) | Masaüstü penceresi (tray olmadan, uygulama ikonuyla) açılır; filtreler (*Tümü / Yüklü / Eksik / Güncelleme Var*), tek tık kur/güncelle, araç bazlı `auto_update`, canlı log ve Ayarlar çalışır. | Tamamlandı |
+| `D6-saadettinBerber` — `launcher-platform` & `launcher-catalog` (kullanıcı kataloğu ve genel Git URL) | `user_catalog.json`, `icons/` yolları, genel Git URL çözümleme/maskeleme, `custom_command`, `ToolIcon` ve gömülü+kullanıcı katalog birleştirme/validasyonu birim testlerle doğrulanır. | Devam ediyor |
+| `D7-saadettinBerber` — `launcher-installer` (multi-host git, canlı log, `custom_command`) | SSH/HTTPS non-interactive git sync (URL/dal değişimi ve force-push dahil), gerçek canlı log akışı, süreç grubu iptali, `custom_command` adaptörü, dinamik `requires` ve güvenli temizlik testlerle doğrulanır. | Bekliyor |
+| `D8-saadettinBerber` — `launcher-app` (Ayarlar → Araçlar ve Katalog düzenleyici, özel simge/görsel) | Gömülü ve özel araçların tüm alanları Ayarlar'dan düzenlenir, yeni araç eklenir, özel araç silinir, gömülü araç varsayılana döner; PNG/JPEG/WebP/SVG görsel seçimi ve monogram fallback çalışır; dinamik önkoşullar taranır. | Bekliyor |
 
 ## Çalışma sırası
 
@@ -62,6 +66,10 @@
 | 4 | `D4-saadettinBerber` | `feat/installer-engine` | `R1` tamamlandı |
 | 5 | `D5-saadettinBerber` | `feat/gpui-desktop-app` | `D4-saadettinBerber` doğrulandı |
 | 6 | `R2` — Tam uygulama ve test refactor | `main` | `D5-saadettinBerber` doğrulandı |
+| 7 | `D6-saadettinBerber` | `main` | `R2` tamamlandı; karar güncellemesi onaylandı |
+| 8 | `D7-saadettinBerber` | `main` | `D6-saadettinBerber` doğrulandı |
+| 9 | `D8-saadettinBerber` | `main` | `D7-saadettinBerber` doğrulandı |
+| 10 | `R3` — Tam uygulama ve test refactor | `main` | `D8-saadettinBerber` doğrulandı |
 
 ## Birleştirme kuralları
 
