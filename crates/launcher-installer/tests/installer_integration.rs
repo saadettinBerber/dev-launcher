@@ -2,10 +2,11 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use launcher_catalog::{Catalog, InstalledState};
+use launcher_catalog::{Catalog, InstalledState, ToolKind, ToolSpec, ToolSpecDraft};
 use launcher_installer::{
     CommandOutput, CommandRunner, CommandSpec, InstallError, Installer, PrerequisiteChecker,
     SystemCommandRunner,
@@ -386,4 +387,296 @@ fn cancellation_stops_install_before_cloning() {
         .expect_err("should cancel");
     assert!(matches!(err, InstallError::Cancelled { tool_id } if tool_id == "kb"));
     assert!(state.get("kb").is_none());
+}
+
+#[test]
+fn repo_url_change_switches_origin_even_with_unrelated_histories() {
+    let temp = TempDir::new("url-switch");
+    let (bare_a, _seed_a, sha_a) =
+        create_bare_repo_with_file(&temp.0, "repo-a", "README.md", "from A\n");
+    let (bare_b, _seed_b, sha_b) =
+        create_bare_repo_with_file(&temp.0, "repo-b", "README.md", "from B\n");
+    let paths = test_paths(&temp.0);
+    let installer = Installer::new(&paths, &SystemCommandRunner, &AllAvailable);
+
+    let spec = ToolSpec::from_draft(ToolSpecDraft {
+        id: "switchable".to_owned(),
+        name: "Switchable".to_owned(),
+        description: String::new(),
+        repo: format!("file://{}", bare_a.display()),
+        branch: "main".to_owned(),
+        kind: ToolKind::KnowledgeRepo,
+        crate_path: None,
+        binary: None,
+        post_install: Vec::new(),
+        clean_target: false,
+        link_subpath: None,
+        requires: Vec::new(),
+        install_command: None,
+        working_dir: None,
+        icon: None,
+    })
+    .expect("valid spec");
+    let mut state = InstalledState::default();
+
+    let first = installer
+        .install_tool(&spec, &mut state, &mut |_| {})
+        .expect("install from repo A");
+    assert_eq!(first.commit_sha(), sha_a);
+
+    let mut updated_draft = spec.to_draft();
+    updated_draft.repo = format!("file://{}", bare_b.display());
+    let updated_spec = ToolSpec::from_draft(updated_draft).expect("valid updated spec");
+
+    let second = installer
+        .install_tool(&updated_spec, &mut state, &mut |_| {})
+        .expect("switch to repo B");
+    assert_eq!(second.commit_sha(), sha_b);
+    assert_eq!(
+        fs::read_to_string(paths.tool_source_dir("switchable").join("README.md"))
+            .expect("read README"),
+        "from B\n"
+    );
+    let origin = run_git(
+        &paths.tool_source_dir("switchable"),
+        &["remote", "get-url", "origin"],
+    );
+    assert_eq!(origin, format!("file://{}", bare_b.display()));
+}
+
+#[test]
+fn branch_change_succeeds_on_existing_single_branch_clone() {
+    let temp = TempDir::new("branch-switch");
+    let (bare, seed, sha_main) =
+        create_bare_repo_with_file(&temp.0, "multi-branch", "version.txt", "main\n");
+    run_git(&seed, &["checkout", "-b", "develop"]);
+    fs::write(seed.join("version.txt"), "develop\n").expect("write develop");
+    run_git(&seed, &["add", "."]);
+    run_git(&seed, &["commit", "--no-verify", "-m", "feat: develop"]);
+    run_git(&seed, &["push", "-u", "origin", "develop"]);
+    let sha_dev = run_git(&seed, &["rev-parse", "HEAD"]);
+
+    let paths = test_paths(&temp.0);
+    let installer = Installer::new(&paths, &SystemCommandRunner, &AllAvailable);
+    let spec_main = ToolSpec::from_draft(ToolSpecDraft {
+        id: "multi-branch".to_owned(),
+        name: "Multi Branch".to_owned(),
+        description: String::new(),
+        repo: format!("file://{}", bare.display()),
+        branch: "main".to_owned(),
+        kind: ToolKind::KnowledgeRepo,
+        crate_path: None,
+        binary: None,
+        post_install: Vec::new(),
+        clean_target: false,
+        link_subpath: None,
+        requires: Vec::new(),
+        install_command: None,
+        working_dir: None,
+        icon: None,
+    })
+    .expect("valid spec");
+    let mut state = InstalledState::default();
+
+    let first = installer
+        .install_tool(&spec_main, &mut state, &mut |_| {})
+        .expect("install main");
+    assert_eq!(first.commit_sha(), sha_main);
+
+    let mut dev_draft = spec_main.to_draft();
+    dev_draft.branch = "develop".to_owned();
+    let spec_dev = ToolSpec::from_draft(dev_draft).expect("valid dev spec");
+    let second = installer
+        .install_tool(&spec_dev, &mut state, &mut |_| {})
+        .expect("switch to develop");
+    assert_eq!(second.commit_sha(), sha_dev);
+    assert_eq!(
+        fs::read_to_string(paths.tool_source_dir("multi-branch").join("version.txt"))
+            .expect("read version"),
+        "develop\n"
+    );
+}
+
+#[test]
+fn force_pushed_remote_branch_updates_cleanly() {
+    let temp = TempDir::new("force-push");
+    let (bare, seed, _sha_v1) =
+        create_bare_repo_with_file(&temp.0, "rewritten", "data.txt", "old\n");
+    let paths = test_paths(&temp.0);
+    let installer = Installer::new(&paths, &SystemCommandRunner, &AllAvailable);
+    let spec = ToolSpec::from_draft(ToolSpecDraft {
+        id: "rewritten".to_owned(),
+        name: "Rewritten".to_owned(),
+        description: String::new(),
+        repo: format!("file://{}", bare.display()),
+        branch: "main".to_owned(),
+        kind: ToolKind::KnowledgeRepo,
+        crate_path: None,
+        binary: None,
+        post_install: Vec::new(),
+        clean_target: false,
+        link_subpath: None,
+        requires: Vec::new(),
+        install_command: None,
+        working_dir: None,
+        icon: None,
+    })
+    .expect("valid spec");
+    let mut state = InstalledState::default();
+
+    installer
+        .install_tool(&spec, &mut state, &mut |_| {})
+        .expect("initial clone");
+
+    fs::write(seed.join("data.txt"), "rewritten\n").expect("rewrite file");
+    run_git(&seed, &["add", "."]);
+    run_git(
+        &seed,
+        &["commit", "--amend", "--no-verify", "-m", "amended"],
+    );
+    run_git(&seed, &["push", "--force", "origin", "main"]);
+    let sha_rewritten = run_git(&seed, &["rev-parse", "HEAD"]);
+
+    let updated = installer
+        .install_tool(&spec, &mut state, &mut |_| {})
+        .expect("force-pushed update should succeed");
+    assert_eq!(updated.commit_sha(), sha_rewritten);
+    assert_eq!(
+        fs::read_to_string(paths.tool_source_dir("rewritten").join("data.txt")).expect("read data"),
+        "rewritten\n"
+    );
+}
+
+#[test]
+fn custom_command_executes_shell_in_working_dir_and_enforces_requires() {
+    let temp = TempDir::new("custom-cmd");
+    let (bare, _seed, sha) =
+        create_bare_repo_with_file(&temp.0, "custom-app", "packages/cli/index.js", "// ok\n");
+    let paths = test_paths(&temp.0);
+    let runner = HybridRunner::new();
+    let installer = Installer::new(&paths, &runner, &AllAvailable);
+
+    let spec = ToolSpec::from_draft(ToolSpecDraft {
+        id: "custom-app".to_owned(),
+        name: "Custom App".to_owned(),
+        description: "Private app".to_owned(),
+        repo: format!("file://{}", bare.display()),
+        branch: "main".to_owned(),
+        kind: ToolKind::CustomCommand,
+        crate_path: None,
+        binary: None,
+        post_install: Vec::new(),
+        clean_target: false,
+        link_subpath: None,
+        requires: vec!["python3".to_owned()],
+        install_command: Some("npm ci && npm run build".to_owned()),
+        working_dir: Some("packages/cli".to_owned()),
+        icon: None,
+    })
+    .expect("valid custom spec");
+    let mut state = InstalledState::default();
+
+    let missing_prereq_installer = Installer::new(&paths, &runner, &MissingTool("python3"));
+    let err = missing_prereq_installer
+        .install_tool(&spec, &mut state, &mut |_| {})
+        .expect_err("missing python3 should fail");
+    assert!(matches!(
+        err,
+        InstallError::MissingPrerequisite { tool_id, name }
+        if tool_id == "custom-app" && name == "python3"
+    ));
+
+    let done = installer
+        .install_tool(&spec, &mut state, &mut |_| {})
+        .expect("custom command install should succeed");
+    assert_eq!(done.commit_sha(), sha);
+    let expected_shell = if cfg!(target_os = "windows") {
+        (
+            "cmd".to_owned(),
+            vec!["/C".to_owned(), "npm ci && npm run build".to_owned()],
+        )
+    } else {
+        (
+            "sh".to_owned(),
+            vec!["-c".to_owned(), "npm ci && npm run build".to_owned()],
+        )
+    };
+    assert_eq!(runner.recorded_commands(), vec![expected_shell]);
+
+    let mut missing_dir_draft = spec.to_draft();
+    missing_dir_draft.working_dir = Some("does-not-exist".to_owned());
+    let missing_dir_spec = ToolSpec::from_draft(missing_dir_draft).expect("valid draft");
+    let dir_err = installer
+        .install_tool(&missing_dir_spec, &mut state, &mut |_| {})
+        .expect_err("missing working dir should fail");
+    assert!(matches!(dir_err, InstallError::MissingWorkingDir { .. }));
+}
+
+#[cfg(unix)]
+#[test]
+fn system_runner_streams_logs_live_and_cancels_shell_process_tree() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_trigger = cancel.clone();
+    let spec = CommandSpec::shell("echo first-line; sleep 5; echo should-not-run");
+    let start = Instant::now();
+    let mut seen_first = false;
+
+    let err = SystemCommandRunner
+        .run_cancellable(&spec, &cancel, "stream-test", &mut |line| {
+            if line.contains("first-line") {
+                seen_first = true;
+                cancel_trigger.store(true, Ordering::Relaxed);
+            }
+        })
+        .expect_err("should cancel after receiving first live log line");
+
+    assert!(seen_first, "expected first-line before process exited");
+    assert!(matches!(err, InstallError::Cancelled { tool_id } if tool_id == "stream-test"));
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "cancellation took too long: {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn uninstall_tool_removes_state_source_and_symlink_safely() {
+    let temp = TempDir::new("uninstall");
+    let (bare, _seed, _sha) =
+        create_bare_repo_with_file(&temp.0, "notes", "notes/index.md", "# hi\n");
+    let paths = test_paths(&temp.0);
+    let installer = Installer::new(&paths, &SystemCommandRunner, &AllAvailable);
+    let spec = ToolSpec::from_draft(ToolSpecDraft {
+        id: "notes".to_owned(),
+        name: "Notes".to_owned(),
+        description: String::new(),
+        repo: format!("file://{}", bare.display()),
+        branch: "main".to_owned(),
+        kind: ToolKind::KnowledgeRepo,
+        crate_path: None,
+        binary: None,
+        post_install: Vec::new(),
+        clean_target: false,
+        link_subpath: Some("notes".to_owned()),
+        requires: Vec::new(),
+        install_command: None,
+        working_dir: None,
+        icon: None,
+    })
+    .expect("valid spec");
+    let mut state = InstalledState::default();
+
+    installer
+        .install_tool(&spec, &mut state, &mut |_| {})
+        .expect("install notes");
+    assert!(paths.tool_source_dir("notes").exists());
+    assert!(fs::symlink_metadata(paths.knowledge_link_path("notes")).is_ok());
+    assert!(state.get("notes").is_some());
+
+    installer
+        .uninstall_tool(&spec, &mut state, true, &mut |_| {})
+        .expect("uninstall notes");
+    assert!(!paths.tool_source_dir("notes").exists());
+    assert!(fs::symlink_metadata(paths.knowledge_link_path("notes")).is_err());
+    assert!(state.get("notes").is_none());
 }

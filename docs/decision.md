@@ -4,7 +4,7 @@
 
 **Geliştirme dili** Rust
 
-**19 Aralık 2026** · `D1-saadettinBerber`–`D5-saadettinBerber`, `R1`, `R2` tamamlandı; v2 katmanlı kart tasarımı uygulandı. Düzenlenebilir katalog, özel Git depoları, özel kurulum komutu ve araç simgesi/görseli (`D6-saadettinBerber`–`D8-saadettinBerber`, `R3`) uygulanıyor.
+**19 Aralık 2026** · Planlanan tüm işler (`D1-saadettinBerber`–`D8-saadettinBerber`, `R1`–`R3`) tamamlandı. v2 katmanlı kart tasarımı, düzenlenebilir katalog, özel Git depoları, özel kurulum komutu ve araç simgesi/görseli uygulandı.
 
 ## Kaynaklar
 
@@ -51,9 +51,9 @@
 | `D3-saadettinBerber` — `launcher-catalog` (manifest, durum ve SHA kontrolü) | `catalog.toml`, `installed.json` ve `settings.json` (araç bazlı `auto_update`) okunur/yazılır; yerel ve uzak commit `SHA` karşılaştırması birim testlerle doğrulanır. | Tamamlandı |
 | `D4-saadettinBerber` — `launcher-installer` (kurulum, güncelleme ve temizlik) | `cargo_bin`, `knowledge_repo` ve `script_tool` adaptörleri çalışır; derleme sonrası `target/` otomatik temizlenir; geçici yerel git repolarıyla entegrasyon testleri geçer. | Tamamlandı |
 | `D5-saadettinBerber` — `launcher-app` (`gpui-kit` arayüzü ve ikon) | Masaüstü penceresi (tray olmadan, uygulama ikonuyla) açılır; filtreler (*Tümü / Yüklü / Eksik / Güncelleme Var*), tek tık kur/güncelle, araç bazlı `auto_update`, canlı log ve Ayarlar çalışır. | Tamamlandı |
-| `D6-saadettinBerber` — `launcher-platform` & `launcher-catalog` (kullanıcı kataloğu ve genel Git URL) | `user_catalog.json`, `icons/` yolları, genel Git URL çözümleme/maskeleme, `custom_command`, `ToolIcon` ve gömülü+kullanıcı katalog birleştirme/validasyonu birim testlerle doğrulanır. | Devam ediyor |
-| `D7-saadettinBerber` — `launcher-installer` (multi-host git, canlı log, `custom_command`) | SSH/HTTPS non-interactive git sync (URL/dal değişimi ve force-push dahil), gerçek canlı log akışı, süreç grubu iptali, `custom_command` adaptörü, dinamik `requires` ve güvenli temizlik testlerle doğrulanır. | Bekliyor |
-| `D8-saadettinBerber` — `launcher-app` (Ayarlar → Araçlar ve Katalog düzenleyici, özel simge/görsel) | Gömülü ve özel araçların tüm alanları Ayarlar'dan düzenlenir, yeni araç eklenir, özel araç silinir, gömülü araç varsayılana döner; PNG/JPEG/WebP/SVG görsel seçimi ve monogram fallback çalışır; dinamik önkoşullar taranır. | Bekliyor |
+| `D6-saadettinBerber` — `launcher-platform` & `launcher-catalog` (kullanıcı kataloğu ve genel Git URL) | `user_catalog.json`, `icons/` yolları, genel Git URL çözümleme/maskeleme, `custom_command`, `ToolIcon` ve gömülü+kullanıcı katalog birleştirme/validasyonu birim testlerle doğrulanır. | Tamamlandı |
+| `D7-saadettinBerber` — `launcher-installer` (multi-host git, canlı log, `custom_command`) | SSH/HTTPS non-interactive git sync (URL/dal değişimi ve force-push dahil), gerçek canlı log akışı, süreç grubu iptali, `custom_command` adaptörü, dinamik `requires` ve güvenli temizlik testlerle doğrulanır. | Tamamlandı |
+| `D8-saadettinBerber` — `launcher-app` (Ayarlar → Araçlar ve Katalog düzenleyici, özel simge/görsel) | Gömülü ve özel araçların tüm alanları Ayarlar'dan düzenlenir, yeni araç eklenir, özel araç silinir, gömülü araç varsayılana döner; PNG/JPEG/WebP/SVG görsel seçimi ve monogram fallback çalışır; dinamik önkoşullar taranır. | Tamamlandı |
 
 ## Çalışma sırası
 

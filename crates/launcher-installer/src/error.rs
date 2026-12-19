@@ -17,6 +17,20 @@ pub enum InstallError {
         exit_code: Option<i32>,
         details: String,
     },
+    #[error("git operation failed for {repo_url}: {details}{}", hint.as_deref().map(|h| format!("\nİpucu: {h}")).unwrap_or_default())]
+    GitFailed {
+        repo_url: String,
+        hint: Option<String>,
+        details: String,
+    },
+    #[error("invalid working directory '{path}' for tool '{tool_id}'")]
+    InvalidWorkingDir { tool_id: String, path: String },
+    #[error("working directory does not exist for tool '{tool_id}': {path}")]
+    MissingWorkingDir { tool_id: String, path: PathBuf },
+    #[error("missing install command for custom_command tool '{tool_id}'")]
+    MissingInstallCommand { tool_id: String },
+    #[error("unsafe tool id for filesystem operation: '{0}'")]
+    UnsafeToolId(String),
     #[error("knowledge link source does not exist: {0}")]
     MissingLinkSource(PathBuf),
     #[error("invalid commit SHA returned from git for {repo_url}: '{raw}'")]

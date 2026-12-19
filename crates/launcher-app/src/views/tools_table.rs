@@ -6,6 +6,7 @@ use crate::state::tool_kind_label;
 use crate::theme::ThemePalette;
 use crate::widgets::{
     ButtonKind, action_button_sized, indeterminate_bar, industrial_switch, status_badge,
+    tool_icon_badge,
 };
 
 pub fn render_tools_table(
@@ -113,16 +114,38 @@ fn render_table_row(
         .gap(px(2.0))
         .child(
             div()
-                .text_size(px(13.0))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(palette.text_primary)
-                .child(spec.name().to_owned()),
-        )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(palette.text_secondary)
-                .child(spec.repo().to_owned()),
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(tool_icon_badge(
+                    &spec.effective_monogram(),
+                    spec.kind(),
+                    app.icon_path_for(spec),
+                    28.0,
+                    palette,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child(spec.name().to_owned()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(palette.text_secondary)
+                                .overflow_hidden()
+                                .child(spec.repo().to_owned()),
+                        ),
+                ),
         );
 
     if runtime.building {

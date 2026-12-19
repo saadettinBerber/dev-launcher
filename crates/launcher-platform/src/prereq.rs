@@ -1,5 +1,7 @@
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::paths::TargetOs;
 
@@ -59,7 +61,11 @@ fn is_version_like(token: &str) -> bool {
 }
 
 fn probe_version(path: &Path) -> Option<String> {
-    let output = Command::new(path).arg("--version").output().ok()?;
+    let output = Command::new(path)
+        .stdin(Stdio::null())
+        .arg("--version")
+        .output()
+        .ok()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     if let Some(version) = parse_version_token(&stdout) {
         return Some(version);
@@ -113,6 +119,15 @@ pub fn check_prerequisites(names: &[&str]) -> Vec<PrerequisiteStatus> {
             }
         })
         .collect()
+}
+
+pub fn augmented_path_env() -> Option<OsString> {
+    let mut seen = BTreeSet::new();
+    let dirs: Vec<PathBuf> = default_search_dirs()
+        .into_iter()
+        .filter(|dir| !dir.as_os_str().is_empty() && seen.insert(dir.clone()))
+        .collect();
+    std::env::join_paths(dirs).ok()
 }
 
 fn default_search_dirs() -> Vec<PathBuf> {

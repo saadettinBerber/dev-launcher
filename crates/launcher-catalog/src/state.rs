@@ -151,6 +151,10 @@ impl LauncherSettings {
         self.auto_update.insert(tool_id.into(), enabled);
     }
 
+    pub fn remove_auto_update(&mut self, tool_id: &str) -> Option<bool> {
+        self.auto_update.remove(tool_id)
+    }
+
     pub fn sources_dir_override(&self) -> Option<&Path> {
         self.sources_dir_override.as_deref()
     }
@@ -200,7 +204,9 @@ impl LauncherSettings {
     }
 }
 
-fn load_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> Result<T, CatalogError> {
+pub(crate) fn load_json_or_default<T: DeserializeOwned + Default>(
+    path: &Path,
+) -> Result<T, CatalogError> {
     let contents = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
@@ -218,7 +224,7 @@ fn load_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> Result<T,
     })
 }
 
-fn save_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), CatalogError> {
+pub(crate) fn save_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), CatalogError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|source| CatalogError::Io {
         path: parent.to_path_buf(),

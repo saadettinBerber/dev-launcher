@@ -34,6 +34,7 @@ pub enum ActiveScreen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     Appearance,
+    Tools,
     Sources,
     AutoUpdate,
     Prerequisites,
@@ -43,6 +44,7 @@ pub enum SettingsSection {
 impl SettingsSection {
     pub const ALL: &'static [Self] = &[
         Self::Appearance,
+        Self::Tools,
         Self::Sources,
         Self::AutoUpdate,
         Self::Prerequisites,
@@ -52,6 +54,7 @@ impl SettingsSection {
     pub fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Görünüm ve Renk",
+            Self::Tools => "Araçlar ve Katalog",
             Self::Sources => "Kaynak Dizini",
             Self::AutoUpdate => "Otomatik Güncelleme",
             Self::Prerequisites => "Sistem Önkoşulları",
@@ -166,7 +169,9 @@ impl ToolRuntime {
             ToolBadgeKind::NotInstalled => "Kur",
             ToolBadgeKind::UpToDate => match kind {
                 ToolKind::KnowledgeRepo => "Eşitle",
-                ToolKind::CargoBin | ToolKind::ScriptTool => "Yeniden Kur",
+                ToolKind::CargoBin | ToolKind::ScriptTool | ToolKind::CustomCommand => {
+                    "Yeniden Kur"
+                }
             },
         }
     }
@@ -195,7 +200,7 @@ impl ToolRuntime {
         }
     }
 
-    pub fn card_commit_line(&self, spec: &ToolSpec) -> (String, bool) {
+    pub fn card_commit_line(&self, _spec: &ToolSpec) -> (String, bool) {
         if self.building {
             let target = match &self.status {
                 ToolStatus::UpdateAvailable { remote_sha, .. } => {
@@ -205,8 +210,8 @@ impl ToolRuntime {
             };
             return (target, true);
         }
-        if self.missing_prereq.is_some() && !spec.requires().is_empty() {
-            return (format!("Gereksinim: {}", spec.requires().join(", ")), true);
+        if let Some(missing) = &self.missing_prereq {
+            return (format!("Gereksinim: {missing}"), true);
         }
         match &self.status {
             ToolStatus::UpToDate { commit_sha } => {
@@ -235,32 +240,16 @@ pub fn tool_kind_label(kind: ToolKind) -> &'static str {
         ToolKind::CargoBin => "CARGO_BIN",
         ToolKind::KnowledgeRepo => "KNOWLEDGE_REPO",
         ToolKind::ScriptTool => "SCRIPT_TOOL",
+        ToolKind::CustomCommand => "CUSTOM_CMD",
     }
 }
 
-pub fn tool_monogram(id: &str) -> &'static str {
-    match id {
-        "kb" => "KB",
-        "notion-page" => "NP",
-        "clean-skillcraft" => "CS",
-        "law-of-demeter" => "LD",
-        "coding-principles" => "CP",
-        "clean-software-concerns" => "SC",
-        "dsh-bridge" => "DB",
-        _ => "TL",
-    }
-}
-
-pub fn tool_description(id: &str) -> &'static str {
-    match id {
-        "kb" => "Kişisel bilgi ve ilke bankası CLI aracı",
-        "notion-page" => "Notion uyumlu HTML sayfa üreticisi",
-        "clean-skillcraft" => "Beceri üreticisi ve 37 yerel beceri paketi",
-        "law-of-demeter" => "Bağımlılık zinciri ve yapı analizi CLI aracı",
-        "coding-principles" => "kb içine bağlanan yazılım ilkeleri deposu",
-        "clean-software-concerns" => "Temiz yazılım kaygıları Markdown bilgi deposu",
-        "dsh-bridge" => "DeepSeek Harness eklentisi ve dshctl köprüsü",
-        _ => "Yerel geliştirme aracı",
+pub fn display_description(spec: &ToolSpec) -> &str {
+    let trimmed = spec.description().trim();
+    if trimmed.is_empty() {
+        "Yerel geliştirme aracı"
+    } else {
+        trimmed
     }
 }
 
@@ -269,11 +258,13 @@ pub fn matches_search(spec: &ToolSpec, query: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    let desc = tool_description(spec.id()).to_ascii_lowercase();
     spec.id().to_ascii_lowercase().contains(&trimmed)
         || spec.name().to_ascii_lowercase().contains(&trimmed)
         || spec.repo().to_ascii_lowercase().contains(&trimmed)
-        || desc.contains(&trimmed)
+        || spec.description().to_ascii_lowercase().contains(&trimmed)
+        || tool_kind_label(spec.kind())
+            .to_ascii_lowercase()
+            .contains(&trimmed)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,7 +388,6 @@ pub fn initial_runtimes(
 mod tests {
     use super::{
         ToolBadgeKind, ToolFilter, ToolRuntime, compute_counts, matches_search, short_sha,
-        tool_monogram,
     };
     use launcher_catalog::{Catalog, ToolKind, ToolStatus};
     use std::collections::BTreeMap;
@@ -468,14 +458,16 @@ mod tests {
     }
 
     #[test]
-    fn matches_search_and_monograms_for_known_tools() {
+    fn matches_search_and_monograms_for_catalog_tools() {
         let catalog = Catalog::bundled().expect("bundled catalog");
         let kb = catalog.find("kb").expect("kb exists");
-        assert_eq!(tool_monogram("kb"), "KB");
-        assert_eq!(tool_monogram("dsh-bridge"), "DB");
+        let dsh = catalog.find("dsh-bridge").expect("dsh-bridge exists");
+        assert_eq!(kb.effective_monogram(), "KB");
+        assert_eq!(dsh.effective_monogram(), "DB");
         assert!(matches_search(kb, ""));
         assert!(matches_search(kb, "bilgi"));
         assert!(matches_search(kb, "KNOWLEDGE"));
+        assert!(matches_search(kb, "cargo_bin"));
         assert!(!matches_search(kb, "notion"));
     }
 }

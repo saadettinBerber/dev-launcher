@@ -6,22 +6,26 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowAppearance, actions,
+    App, AppContext, ClipboardItem, Context, Entity, ImageSource, InteractiveElement, IntoElement,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PathPromptOptions, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    WindowAppearance, actions,
     component::input::{InputEvent, InputState},
     div,
 };
 use launcher_catalog::{
-    Catalog, GitLsRemoteLookup, InstalledState, LauncherSettings, ThemePreference, ToolKind,
-    ToolSpec, ToolStatus, ViewMode, evaluate_catalog,
+    Catalog, GitLsRemoteLookup, InstalledState, LauncherSettings, ThemePreference, ToolIcon,
+    ToolKind, ToolOrigin, ToolSpec, ToolStatus, UserCatalog, ViewMode, evaluate_catalog,
 };
 use launcher_installer::{InstallError, Installer, SystemCommandRunner, SystemPrerequisiteChecker};
 use launcher_platform::{LauncherPaths, PrerequisiteStatus, check_prerequisites};
 
+use crate::editor::{
+    ToolEditorMode, ToolEditorState, import_icon_file, slugify_tool_id, validate_icon_source,
+};
 use crate::state::{
     ActiveScreen, LogEntry, LogLevel, SettingsSection, ToolBadgeKind, ToolFilter, ToolRuntime,
-    classify_log_line, compute_counts, initial_runtimes, matches_search,
+    classify_log_line, compute_counts, initial_runtimes, matches_search, short_sha,
 };
 use crate::theme::{
     AccentPreset, ThemePalette, apply_to_gpui_theme, format_hex_color, parse_hex_color,
@@ -60,6 +64,9 @@ pub fn bind_global_keys(cx: &mut App) {
 }
 
 pub struct LauncherApp {
+    bundled_catalog: Catalog,
+    user_catalog: UserCatalog,
+    user_catalog_load_error: Option<String>,
     catalog: Catalog,
     paths: LauncherPaths,
     installed: InstalledState,
@@ -81,20 +88,44 @@ pub struct LauncherApp {
     hex_input: Entity<InputState>,
     sources_input: Entity<InputState>,
     hex_error: Option<String>,
+    editor: ToolEditorState,
+    editor_loaded: bool,
     _search_subscription: Subscription,
+    _name_subscription: Subscription,
+    _id_subscription: Subscription,
     _timer_task: Option<Task<()>>,
 }
 
 impl LauncherApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let catalog = Catalog::bundled().expect("bundled catalog.toml should parse");
+        let bundled_catalog = Catalog::bundled().expect("bundled catalog.toml should parse");
         let default_paths = LauncherPaths::detect(None).expect("system directories should exist");
         let settings =
             LauncherSettings::load_or_default(default_paths.settings_file()).unwrap_or_default();
         let paths = LauncherPaths::detect(settings.sources_dir_override().map(PathBuf::from))
             .unwrap_or(default_paths);
+
+        let (user_catalog, user_catalog_load_error, catalog) =
+            match UserCatalog::load_or_default(paths.user_catalog_file()) {
+                Ok(user) => match Catalog::resolve(&bundled_catalog, &user) {
+                    Ok(resolved) => (user, None, resolved),
+                    Err(err) => (
+                        UserCatalog::default(),
+                        Some(format!("Kullanıcı kataloğu birleştirilemedi: {err}")),
+                        bundled_catalog.clone(),
+                    ),
+                },
+                Err(err) => (
+                    UserCatalog::default(),
+                    Some(format!("user_catalog.json okunamadı: {err}")),
+                    bundled_catalog.clone(),
+                ),
+            };
+
         let installed = InstalledState::load_or_default(paths.installed_file()).unwrap_or_default();
-        let prerequisites = check_prerequisites(CORE_PREREQUISITES);
+        let prereq_names = collect_prerequisite_names(catalog.tools());
+        let prereq_refs: Vec<&str> = prereq_names.iter().map(String::as_str).collect();
+        let prerequisites = check_prerequisites(&prereq_refs);
         let mut runtimes = initial_runtimes(catalog.tools(), &installed);
         apply_prereq_warnings(catalog.tools(), &prerequisites, &mut runtimes);
 
@@ -118,11 +149,44 @@ impl LauncherApp {
                 .placeholder("~/Library/Application Support/dev-launcher/sources")
         });
 
+        let editor = ToolEditorState::new(window, cx);
+        let name_subscription = cx.subscribe_in(
+            &editor.name_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if !matches!(event, InputEvent::Change)
+                    || this.editor.syncing_inputs
+                    || !this.editor.mode.is_creating()
+                    || this.editor.id_manually_edited
+                {
+                    return;
+                }
+                let slug = slugify_tool_id(&this.editor.name_input.read(cx).value());
+                this.editor.syncing_inputs = true;
+                this.editor
+                    .id_input
+                    .update(cx, |input, cx| input.set_value(slug, window, cx));
+                this.editor.syncing_inputs = false;
+                cx.notify();
+            },
+        );
+        let id_subscription = cx.subscribe(&editor.id_input, |this, _, event: &InputEvent, _| {
+            if matches!(event, InputEvent::Change)
+                && !this.editor.syncing_inputs
+                && this.editor.mode.is_creating()
+            {
+                this.editor.id_manually_edited = true;
+            }
+        });
+
         let system_dark = is_system_dark(window);
         let palette = ThemePalette::resolve(settings.theme(), settings.accent(), system_dark);
         apply_to_gpui_theme(&palette, cx);
 
         let mut app = Self {
+            bundled_catalog,
+            user_catalog,
+            user_catalog_load_error,
             catalog,
             paths,
             installed,
@@ -144,13 +208,38 @@ impl LauncherApp {
             hex_input,
             sources_input,
             hex_error: None,
+            editor,
+            editor_loaded: false,
             _search_subscription: search_subscription,
+            _name_subscription: name_subscription,
+            _id_subscription: id_subscription,
             _timer_task: None,
         };
+
+        if let Some(err) = app.user_catalog_load_error.clone() {
+            app.push_log("sistem", LogLevel::Warn, &err);
+        }
 
         app.check_all_tools(cx);
         app.restart_periodic_check(cx);
         app
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub fn editor(&self) -> &ToolEditorState {
+        &self.editor
+    }
+
+    pub fn user_catalog_load_error(&self) -> Option<&str> {
+        self.user_catalog_load_error.as_deref()
+    }
+
+    pub fn icon_path_for(&self, spec: &ToolSpec) -> Option<PathBuf> {
+        spec.icon_file_name()
+            .map(|file_name| self.paths.tool_icon_path(file_name))
     }
 
     pub fn paths(&self) -> &LauncherPaths {
@@ -219,17 +308,390 @@ impl LauncherApp {
         self.settings_section = section;
         self.active_screen = ActiveScreen::Settings;
         self.hex_error = None;
+        if section == SettingsSection::Tools && !self.editor_loaded {
+            self.load_first_tool_into_editor(window, cx);
+        }
         cx.notify();
     }
 
     pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.editor.confirming_delete = false;
         self.active_screen = ActiveScreen::Tools;
         cx.notify();
     }
 
-    pub fn set_settings_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+    pub fn set_settings_section(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.settings_section = section;
+        if section == SettingsSection::Tools && !self.editor_loaded {
+            self.load_first_tool_into_editor(window, cx);
+        }
         cx.notify();
+    }
+
+    fn load_first_tool_into_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(first) = self.catalog.tools().first().cloned() {
+            let origin = self
+                .catalog
+                .origin(first.id())
+                .unwrap_or(ToolOrigin::Bundled);
+            self.editor.load_tool(&first, origin, window, cx);
+            self.editor_loaded = true;
+        } else {
+            self.editor.start_new(window, cx);
+            self.editor_loaded = true;
+        }
+    }
+
+    pub fn select_editor_tool(
+        &mut self,
+        tool_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(spec) = self.catalog.find(tool_id).cloned() else {
+            return;
+        };
+        let origin = self.catalog.origin(tool_id).unwrap_or(ToolOrigin::Bundled);
+        self.editor.load_tool(&spec, origin, window, cx);
+        self.editor_loaded = true;
+        cx.notify();
+    }
+
+    pub fn start_new_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.start_new(window, cx);
+        self.editor_loaded = true;
+        cx.notify();
+    }
+
+    pub fn revert_editor_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.editor.mode.editing_tool_id().map(str::to_owned) {
+            Some(tool_id) => self.select_editor_tool(&tool_id, window, cx),
+            None => self.load_first_tool_into_editor(window, cx),
+        }
+    }
+
+    pub fn set_editor_kind(&mut self, kind: ToolKind, cx: &mut Context<Self>) {
+        self.editor.kind = kind;
+        self.editor.error = None;
+        self.editor.notice = None;
+        cx.notify();
+    }
+
+    pub fn toggle_editor_clean_target(&mut self, cx: &mut Context<Self>) {
+        self.editor.clean_target = !self.editor.clean_target;
+        cx.notify();
+    }
+
+    pub fn pick_editor_icon(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Simge görseli seç".into()),
+        });
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = weak.update(cx, |this, cx| {
+                    match validate_icon_source(&path) {
+                        Ok(_) => {
+                            this.editor.pending_icon_source = Some(path);
+                            this.editor.icon_removed = false;
+                            this.editor.error = None;
+                            this.editor.notice = None;
+                        }
+                        Err(msg) => {
+                            this.editor.error = Some(msg);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn clear_editor_icon(&mut self, cx: &mut Context<Self>) {
+        self.editor.pending_icon_source = None;
+        self.editor.icon_file_name = None;
+        self.editor.icon_removed = true;
+        self.editor.notice = None;
+        cx.notify();
+    }
+
+    pub fn save_editor_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editing_id) = self.editor.mode.editing_tool_id()
+            && self.runtime_for(editing_id).building
+        {
+            self.editor.error = Some("Araç derlenirken düzenleme kaydedilemez.".to_owned());
+            cx.notify();
+            return;
+        }
+
+        let target_id = match &self.editor.mode {
+            ToolEditorMode::Editing { tool_id, .. } => tool_id.clone(),
+            ToolEditorMode::Creating => self.editor.id_input.read(cx).value().trim().to_owned(),
+        };
+
+        let mut newly_imported_file: Option<String> = None;
+        let resolved_icon = if let Some(src) = self.editor.pending_icon_source.clone() {
+            match import_icon_file(&src, self.paths.icons_dir(), &target_id) {
+                Ok(file_name) => {
+                    newly_imported_file = Some(file_name.clone());
+                    Some(ToolIcon::Image { file_name })
+                }
+                Err(msg) => {
+                    self.editor.error = Some(msg);
+                    cx.notify();
+                    return;
+                }
+            }
+        } else if !self.editor.icon_removed
+            && let Some(existing) = self.editor.icon_file_name.clone()
+        {
+            Some(ToolIcon::Image {
+                file_name: existing,
+            })
+        } else {
+            let mono = self.editor.monogram_input.read(cx).value().to_string();
+            let trimmed = mono.trim();
+            (!trimmed.is_empty()).then(|| ToolIcon::Monogram {
+                text: trimmed.to_owned(),
+            })
+        };
+
+        let draft = self.editor.build_draft(resolved_icon, cx);
+        let new_spec = match ToolSpec::from_draft(draft) {
+            Ok(spec) => spec,
+            Err(err) => {
+                if let Some(file_name) = newly_imported_file {
+                    let _ = std::fs::remove_file(self.paths.tool_icon_path(&file_name));
+                }
+                self.editor.error = Some(err.to_string());
+                cx.notify();
+                return;
+            }
+        };
+
+        let prev_spec = self.catalog.find(new_spec.id()).cloned();
+        let prev_icon = prev_spec
+            .as_ref()
+            .and_then(|spec| spec.icon_file_name().map(str::to_owned));
+        let repo_or_branch_changed = prev_spec.as_ref().is_none_or(|old| {
+            old.git_url() != new_spec.git_url() || old.branch() != new_spec.branch()
+        });
+
+        let save_result = match &self.editor.mode {
+            ToolEditorMode::Creating => self
+                .user_catalog
+                .add_custom_tool(&self.bundled_catalog, new_spec.clone())
+                .map(|()| None),
+            ToolEditorMode::Editing {
+                is_builtin: true, ..
+            } => self
+                .user_catalog
+                .set_bundled_override(&self.bundled_catalog, new_spec.clone()),
+            ToolEditorMode::Editing {
+                is_builtin: false, ..
+            } => self
+                .user_catalog
+                .update_custom_tool(new_spec.clone())
+                .map(Some),
+        };
+
+        if let Err(err) = save_result {
+            if let Some(file_name) = newly_imported_file {
+                let _ = std::fs::remove_file(self.paths.tool_icon_path(&file_name));
+            }
+            self.editor.error = Some(err.to_string());
+            cx.notify();
+            return;
+        }
+
+        if let Err(err) = self.user_catalog.save(self.paths.user_catalog_file()) {
+            self.editor.error = Some(format!("Katalog kaydedilemedi: {err}"));
+            cx.notify();
+            return;
+        }
+        self.user_catalog_load_error = None;
+
+        if let Some(old_file) = prev_icon
+            && old_file != new_spec.icon_file_name().unwrap_or("")
+        {
+            self.cleanup_unused_icon(&old_file, cx);
+        }
+
+        let saved_id = new_spec.id().to_owned();
+        self.reload_effective_catalog(cx);
+
+        if repo_or_branch_changed
+            && let Some(rt) = self.runtimes.get_mut(&saved_id)
+            && !rt.building
+        {
+            rt.last_error = None;
+        }
+
+        if let Some(resolved) = self.catalog.find(&saved_id).cloned() {
+            let origin = self.catalog.origin(&saved_id).unwrap_or(ToolOrigin::Custom);
+            self.editor.load_tool(&resolved, origin, window, cx);
+            self.editor.notice = Some("Kaydedildi.".to_owned());
+        }
+
+        self.rescan_prerequisites(cx);
+        if repo_or_branch_changed {
+            self.check_all_tools(cx);
+        }
+        self.push_log(&saved_id, LogLevel::Success, "Araç tanımı kaydedildi.");
+        cx.notify();
+    }
+
+    pub fn reset_editor_builtin_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tool_id) = self.editor.mode.editing_tool_id().map(str::to_owned) else {
+            return;
+        };
+        if self.runtime_for(&tool_id).building {
+            self.editor.error = Some("Araç derlenirken varsayılana dönülemez.".to_owned());
+            cx.notify();
+            return;
+        }
+
+        let previous = self.user_catalog.reset_bundled_override(&tool_id);
+        if let Err(err) = self.user_catalog.save(self.paths.user_catalog_file()) {
+            self.editor.error = Some(format!("Katalog kaydedilemedi: {err}"));
+            cx.notify();
+            return;
+        }
+        if let Some(old_file) = previous
+            .as_ref()
+            .and_then(|spec| spec.icon_file_name().map(str::to_owned))
+        {
+            self.cleanup_unused_icon(&old_file, cx);
+        }
+
+        self.reload_effective_catalog(cx);
+        if let Some(default_spec) = self.catalog.find(&tool_id).cloned() {
+            let origin = self.catalog.origin(&tool_id).unwrap_or(ToolOrigin::Bundled);
+            self.editor.load_tool(&default_spec, origin, window, cx);
+            self.editor.notice = Some("Varsayılan ayarlara dönüldü.".to_owned());
+        }
+        self.rescan_prerequisites(cx);
+        self.check_all_tools(cx);
+        self.push_log(
+            &tool_id,
+            LogLevel::Info,
+            "Gömülü araç varsayılana sıfırlandı.",
+        );
+        cx.notify();
+    }
+
+    pub fn request_delete_editor_tool(&mut self, cx: &mut Context<Self>) {
+        let Some(tool_id) = self.editor.mode.editing_tool_id() else {
+            return;
+        };
+        if self.runtime_for(tool_id).building {
+            self.editor.error = Some("Araç derlenirken silinemez.".to_owned());
+            cx.notify();
+            return;
+        }
+        self.editor.confirming_delete = true;
+        cx.notify();
+    }
+
+    pub fn cancel_delete_editor_tool(&mut self, cx: &mut Context<Self>) {
+        self.editor.confirming_delete = false;
+        cx.notify();
+    }
+
+    pub fn confirm_delete_editor_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tool_id) = self.editor.mode.editing_tool_id().map(str::to_owned) else {
+            return;
+        };
+        if self.runtime_for(&tool_id).building {
+            self.editor.confirming_delete = false;
+            self.editor.error = Some("Araç derlenirken silinemez.".to_owned());
+            cx.notify();
+            return;
+        }
+
+        let removed = match self
+            .user_catalog
+            .remove_custom_tool(&self.bundled_catalog, &tool_id)
+        {
+            Ok(spec) => spec,
+            Err(err) => {
+                self.editor.confirming_delete = false;
+                self.editor.error = Some(err.to_string());
+                cx.notify();
+                return;
+            }
+        };
+
+        if let Err(err) = self.user_catalog.save(self.paths.user_catalog_file()) {
+            self.editor.error = Some(format!("Katalog kaydedilemedi: {err}"));
+            cx.notify();
+            return;
+        }
+
+        self.installed.remove(&tool_id);
+        let _ = self.installed.save(self.paths.installed_file());
+        self.settings.remove_auto_update(&tool_id);
+        self.persist_settings();
+        self.runtimes.remove(&tool_id);
+        if self.selected_log_tool.as_deref() == Some(tool_id.as_str()) {
+            self.selected_log_tool = None;
+        }
+        if let Some(old_file) = removed.icon_file_name() {
+            self.cleanup_unused_icon(old_file, cx);
+        }
+
+        self.reload_effective_catalog(cx);
+        self.load_first_tool_into_editor(window, cx);
+        self.editor.notice = Some(format!("\"{}\" katalogdan silindi.", removed.name()));
+        self.rescan_prerequisites(cx);
+        self.push_log(&tool_id, LogLevel::Warn, "Özel araç katalogdan silindi.");
+        cx.notify();
+    }
+
+    fn reload_effective_catalog(&mut self, _cx: &mut Context<Self>) {
+        if let Ok(resolved) = Catalog::resolve(&self.bundled_catalog, &self.user_catalog) {
+            self.catalog = resolved;
+        }
+        let fresh = initial_runtimes(self.catalog.tools(), &self.installed);
+        let mut next_runtimes = BTreeMap::new();
+        for spec in self.catalog.tools() {
+            let id = spec.id();
+            if let Some(existing) = self.runtimes.remove(id) {
+                next_runtimes.insert(id.to_owned(), existing);
+            } else if let Some(init) = fresh.get(id) {
+                next_runtimes.insert(id.to_owned(), init.clone());
+            }
+        }
+        self.runtimes = next_runtimes;
+        apply_prereq_warnings(
+            self.catalog.tools(),
+            &self.prerequisites,
+            &mut self.runtimes,
+        );
+    }
+
+    fn cleanup_unused_icon(&self, file_name: &str, cx: &mut Context<Self>) {
+        if self
+            .user_catalog
+            .referenced_icon_files()
+            .contains(file_name)
+        {
+            return;
+        }
+        let path = self.paths.tool_icon_path(file_name);
+        ImageSource::from(path.clone()).remove_asset(cx);
+        let _ = std::fs::remove_file(path);
     }
 
     pub fn toggle_log_drawer(&mut self, cx: &mut Context<Self>) {
@@ -398,7 +860,9 @@ impl LauncherApp {
     }
 
     pub fn rescan_prerequisites(&mut self, cx: &mut Context<Self>) {
-        self.prerequisites = check_prerequisites(CORE_PREREQUISITES);
+        let names = collect_prerequisite_names(self.catalog.tools());
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.prerequisites = check_prerequisites(&refs);
         apply_prereq_warnings(
             self.catalog.tools(),
             &self.prerequisites,
@@ -429,6 +893,9 @@ impl LauncherApp {
                 this.last_check_label = current_clock_label();
                 let mut auto_targets = Vec::new();
                 for (id, status) in results {
+                    if this.catalog.find(&id).is_none() {
+                        continue;
+                    }
                     let is_update = matches!(status, ToolStatus::UpdateAvailable { .. });
                     if let Some(rt) = this.runtimes.get_mut(&id)
                         && !rt.building
@@ -590,7 +1057,7 @@ impl LauncherApp {
                         this.push_log(
                             &tid,
                             LogLevel::Success,
-                            &format!("Tamamlandı ({})", &done.commit_sha()[..7]),
+                            &format!("Tamamlandı ({})", short_sha(done.commit_sha())),
                         );
                     }
                     Err(InstallError::Cancelled { .. }) => {
@@ -655,7 +1122,10 @@ impl LauncherApp {
     }
 
     fn handle_escape(&mut self, _: &DismissTopOverlay, _: &mut Window, cx: &mut Context<Self>) {
-        if self.log_open {
+        if self.editor.confirming_delete {
+            self.editor.confirming_delete = false;
+            cx.notify();
+        } else if self.log_open {
             self.log_open = false;
             cx.notify();
         } else if self.active_screen == ActiveScreen::Settings {
@@ -795,21 +1265,26 @@ fn is_system_dark(window: &Window) -> bool {
     )
 }
 
+pub fn collect_prerequisite_names(tools: &[ToolSpec]) -> Vec<String> {
+    let mut names: Vec<String> = CORE_PREREQUISITES.iter().map(|s| (*s).to_owned()).collect();
+    for spec in tools {
+        for req in spec.effective_prerequisites() {
+            if !names.iter().any(|existing| existing == req) {
+                names.push(req.to_owned());
+            }
+        }
+    }
+    names
+}
+
 fn apply_prereq_warnings(
     tools: &[ToolSpec],
     prereqs: &[PrerequisiteStatus],
     runtimes: &mut BTreeMap<String, ToolRuntime>,
 ) {
     for spec in tools {
-        let missing = match spec.kind() {
-            ToolKind::CargoBin => find_missing(prereqs, &["git", "cargo"]),
-            ToolKind::KnowledgeRepo => find_missing(prereqs, &["git"]),
-            ToolKind::ScriptTool => {
-                let mut required = vec!["git"];
-                required.extend(spec.requires().iter().map(String::as_str));
-                find_missing(prereqs, &required)
-            }
-        };
+        let required = spec.effective_prerequisites();
+        let missing = find_missing(prereqs, &required);
         if let Some(rt) = runtimes.get_mut(spec.id()) {
             rt.missing_prereq = missing;
         }
@@ -841,12 +1316,41 @@ fn current_clock_label() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOG_HEIGHT_MAX, LOG_HEIGHT_MIN, clamp_log_height};
+    use super::{LOG_HEIGHT_MAX, LOG_HEIGHT_MIN, clamp_log_height, collect_prerequisite_names};
+    use launcher_catalog::{ToolKind, ToolSpec, ToolSpecDraft};
 
     #[test]
     fn clamps_log_drawer_height_within_bounds() {
         assert_eq!(clamp_log_height(40.0), LOG_HEIGHT_MIN);
         assert_eq!(clamp_log_height(280.0), 280.0);
         assert_eq!(clamp_log_height(900.0), LOG_HEIGHT_MAX);
+    }
+
+    #[test]
+    fn collects_dynamic_prerequisites_without_duplicates() {
+        let custom = ToolSpec::from_draft(ToolSpecDraft {
+            id: "py-tool".to_owned(),
+            name: "Py Tool".to_owned(),
+            description: String::new(),
+            repo: "git@bitbucket.org:team/py-tool.git".to_owned(),
+            branch: "main".to_owned(),
+            kind: ToolKind::CustomCommand,
+            crate_path: None,
+            binary: None,
+            post_install: Vec::new(),
+            clean_target: false,
+            link_subpath: None,
+            requires: vec!["python3".to_owned(), "node".to_owned(), "make".to_owned()],
+            install_command: Some("make install".to_owned()),
+            working_dir: None,
+            icon: None,
+        })
+        .expect("valid custom tool");
+
+        let names = collect_prerequisite_names(&[custom]);
+        assert_eq!(
+            names,
+            vec!["git", "cargo", "node", "dsh", "python3", "make"]
+        );
     }
 }

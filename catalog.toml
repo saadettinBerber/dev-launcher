@@ -1,6 +1,7 @@
 [[tool]]
 id = "kb"
 name = "Knowledge Bank"
+description = "Kişisel bilgi ve ilke bankası CLI aracı"
 repo = "saadettinBerber/knowledge-bank"
 branch = "main"
 kind = "cargo_bin"
@@ -11,15 +12,18 @@ clean_target = true
 [[tool]]
 id = "notion-page"
 name = "Notion Styles CLI"
+description = "Notion uyumlu HTML sayfa üreticisi"
 repo = "saadettinBerber/notion-styles-page"
 branch = "main"
 kind = "cargo_bin"
 binary = "notion-page"
 clean_target = true
+icon = { type = "monogram", text = "NP" }
 
 [[tool]]
 id = "clean-skillcraft"
 name = "Clean Skillcraft"
+description = "Beceri üreticisi ve 37 yerel beceri paketi"
 repo = "saadettinBerber/clean-skillcraft"
 branch = "main"
 kind = "cargo_bin"
@@ -30,16 +34,19 @@ clean_target = true
 [[tool]]
 id = "law-of-demeter"
 name = "Law of Demeter"
+description = "Bağımlılık zinciri ve yapı analizi CLI aracı"
 repo = "saadettinBerber/law-of-demeter"
 branch = "main"
 kind = "cargo_bin"
 crate_path = "crates/cli"
 binary = "law-of-demeter"
 clean_target = true
+icon = { type = "monogram", text = "LD" }
 
 [[tool]]
 id = "coding-principles"
 name = "Coding Principles"
+description = "kb içine bağlanan yazılım ilkeleri deposu"
 repo = "saadettinBerber/coding-principles"
 branch = "main"
 kind = "knowledge_repo"
@@ -48,13 +55,16 @@ link_subpath = "principles"
 [[tool]]
 id = "clean-software-concerns"
 name = "Clean Software Concerns"
+description = "Temiz yazılım kaygıları Markdown bilgi deposu"
 repo = "saadettinBerber/clean-software-concerns"
 branch = "main"
 kind = "knowledge_repo"
+icon = { type = "monogram", text = "SC" }
 
 [[tool]]
 id = "dsh-bridge"
 name = "DSH Bridge"
+description = "DeepSeek Harness eklentisi ve dshctl köprüsü"
 repo = "saadettinBerber/dsh-bridge"
 branch = "main"
 kind = "script_tool"

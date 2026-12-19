@@ -6,7 +6,7 @@ pub mod installer;
 pub mod runner;
 
 pub use error::InstallError;
-pub use git::sync_repository;
+pub use git::{GitErrorKind, classify_git_failure, sync_repository};
 pub use installer::{InstallResult, Installer, PrerequisiteChecker, SystemPrerequisiteChecker};
 pub use runner::{CommandOutput, CommandRunner, CommandSpec, SystemCommandRunner};
 

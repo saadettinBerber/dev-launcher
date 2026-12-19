@@ -1,8 +1,11 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
+
+use launcher_platform::augmented_path_env;
 
 use crate::error::InstallError;
 
@@ -23,6 +26,15 @@ impl CommandSpec {
             args: Vec::new(),
             cwd: None,
             envs: Vec::new(),
+        }
+    }
+
+    pub fn shell(command: impl Into<String>) -> Self {
+        let cmd = command.into();
+        if cfg!(target_os = "windows") {
+            Self::new("cmd").args(["/C", &cmd])
+        } else {
+            Self::new("sh").args(["-c", &cmd])
         }
     }
 
@@ -126,10 +138,23 @@ impl SystemCommandRunner {
         if let Some(dir) = spec.get_cwd() {
             command.current_dir(dir);
         }
+        let has_custom_path = spec.get_envs().iter().any(|(key, _)| key == "PATH");
+        if !has_custom_path && let Some(path_env) = augmented_path_env() {
+            command.env("PATH", path_env);
+        }
         for (key, value) in spec.get_envs() {
             command.env(key, value);
         }
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
 
         let mut child = command.spawn().map_err(|err| InstallError::CommandFailed {
             program: spec.program().to_owned(),
@@ -137,34 +162,40 @@ impl SystemCommandRunner {
             details: err.to_string(),
         })?;
 
+        let (tx, rx) = mpsc::channel::<(bool, String)>();
         let stdout_pipe = child.stdout.take();
+        let tx_out = tx.clone();
         let stdout_thread = std::thread::spawn(move || {
-            let mut lines = Vec::new();
             if let Some(pipe) = stdout_pipe {
                 for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                    lines.push(line);
+                    if tx_out.send((false, line)).is_err() {
+                        break;
+                    }
                 }
             }
-            lines
         });
 
         let stderr_pipe = child.stderr.take();
+        let tx_err = tx;
         let stderr_thread = std::thread::spawn(move || {
-            let mut lines = Vec::new();
             if let Some(pipe) = stderr_pipe {
                 for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                    lines.push(line);
+                    if tx_err.send((true, line)).is_err() {
+                        break;
+                    }
                 }
             }
-            lines
         });
 
+        let mut stdout_lines = Vec::new();
+        let mut stderr_lines = Vec::new();
+
         let status = loop {
+            drain_log_channel(&rx, &mut stdout_lines, &mut stderr_lines, on_log);
+
             if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                let _ = child.kill();
+                kill_process_tree(&mut child);
                 let _ = child.wait();
-                let _ = stdout_thread.join();
-                let _ = stderr_thread.join();
                 return Err(InstallError::Cancelled {
                     tool_id: tool_id.to_owned(),
                 });
@@ -183,14 +214,9 @@ impl SystemCommandRunner {
             }
         };
 
-        let stdout_lines = stdout_thread.join().unwrap_or_default();
-        for line in &stdout_lines {
-            on_log(line);
-        }
-        let stderr_lines = stderr_thread.join().unwrap_or_default();
-        for line in &stderr_lines {
-            on_log(line);
-        }
+        let _ = stdout_thread.join();
+        let _ = stderr_thread.join();
+        drain_log_channel(&rx, &mut stdout_lines, &mut stderr_lines, on_log);
 
         Ok(CommandOutput {
             stdout: stdout_lines.join("\n"),
@@ -199,6 +225,46 @@ impl SystemCommandRunner {
             success: status.success(),
         })
     }
+}
+
+fn drain_log_channel(
+    rx: &mpsc::Receiver<(bool, String)>,
+    stdout_lines: &mut Vec<String>,
+    stderr_lines: &mut Vec<String>,
+    on_log: &mut dyn FnMut(&str),
+) {
+    while let Ok((is_stderr, line)) = rx.try_recv() {
+        on_log(&line);
+        if is_stderr {
+            stderr_lines.push(line);
+        } else {
+            stdout_lines.push(line);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn kill_process_tree(child: &mut Child) {
+    let pid = child.id();
+    let _ = Command::new("kill")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .args(["-KILL", &format!("-{pid}")])
+        .status();
+    let _ = child.kill();
+}
+
+#[cfg(windows)]
+fn kill_process_tree(child: &mut Child) {
+    let pid = child.id().to_string();
+    let _ = Command::new("taskkill")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .args(["/F", "/T", "/PID", &pid])
+        .status();
+    let _ = child.kill();
 }
 
 impl CommandRunner for SystemCommandRunner {

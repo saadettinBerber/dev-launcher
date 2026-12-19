@@ -6,11 +6,11 @@
 
 ---
 
-**`dev-launcher`, yalnızca kullanıcının kendi herkese açık (`public`) GitHub repolarını üç işletim sisteminde tek yerden kurup güncelleyen bir masaüstü uygulamasıdır.**
+**`dev-launcher`, varsayılan araç kataloğuyla birlikte kullanıcının erişebildiği herhangi bir Git deposunu (GitHub, Bitbucket, GitLab, self-hosted; `public` veya `private`) üç işletim sisteminde tek yerden kurup güncelleyen bir masaüstü uygulamasıdır.**
 
-- **Kapsam içi:** `kb` (`knowledge-bank`), `notion-page` (`notion-styles-page`), `clean-skillcraft`, `law-of-demeter`, `coding-principles`, `clean-software-concerns` ve `dsh-bridge`.
+- **Kapsam içi:** Gömülü 7 araç (`kb` (`knowledge-bank`), `notion-page` (`notion-styles-page`), `clean-skillcraft`, `law-of-demeter`, `coding-principles`, `clean-software-concerns`, `dsh-bridge`), tüm araçların Ayarlar'dan düzenlenmesi (ad, açıklama, repo URL, branch, kurulum türü/parametreleri, özel monogram veya yerel görsel simge) ve kullanıcının eklediği özel depolar / `custom_command` projeleri.
 
-- **Kapsam dışı:** Üçüncü parti araçlar (`ripgrep`, `gh` vb.), GitHub Releases üretimi ve sistem tepsisi (`tray`) yaşam döngüsü.
+- **Kapsam dışı:** Uygulama içi token/parola kasası (sistem `git` kimlik bilgileri kullanılır), GitHub Releases üretimi ve sistem tepsisi (`tray`) yaşam döngüsü.
 
 - **Kullanıcı deneyimi:** Uygulama ikonuyla doğrudan açılan sade bir masaüstü penceresidir; araçların kurulum durumunu gösterir, tek tıkla kurulum/güncelleme yapar ve araç bazlı otomatik güncelleme (`auto_update`) sunar.
 
@@ -24,11 +24,11 @@
 |---|---|---|
 | Arayüz ve teknoloji | Rust (Edition `2024`) + `gpui-kit = "=0.11.0"` | Saf HTML tarayıcı güvenlik sınırları nedeniyle diskteki araçları yönetemez. Yerel web sunucusu veya Tauri yerine, zaten OS başına derlenmiş tek binary gerektiğinde ekosistemle uyumlu native arayüz daha temizdir. `gpui-kit = "=0.11.0"`, `Oku/oku-translate` projesinde doğrulanmıştır. |
 | Pencere ve arka plan | Sadece ana pencere + uygulama ikonu (**tray yok**) | Sistem tepsisi (`tray-icon`) ve menü çubuğu entegrasyonu üç işletim sisteminde event-loop karmaşıklığı yaratır. İlk mimari sade tutulur; otomatik güncelleme kontrolleri uygulama açıkken yapılır. |
-| Kurulum ve güncelleme | Kaynaktan kurulum + Commit `SHA` karşılaştırması | Araç repolarında GitHub Releases yoktur. Yerel `installed.json` içindeki son kurulan Git commit kimliği (`SHA`) ile uzak `main` dalı `SHA` karşılaştırılarak güncelleme tespiti yapılır. |
+| Kurulum ve güncelleme | Kaynaktan kurulum + Commit `SHA` karşılaştırması | Araç repolarında GitHub Releases yoktur. Yerel `installed.json` içindeki son kurulan Git commit kimliği (`SHA`) ile her aracın düzenlenebilir `repo` URL'si ve `branch` değerindeki uzak `SHA` karşılaştırılarak güncelleme tespiti yapılır. |
 | Disk alanı yönetimi | Derleme sonrası `target/` temizliği (`cargo clean`) | Rust derleme çıktıları yüzlerce MB yer kaplar. Binary kurulduktan hemen sonra `target/` temizlenir; diskte yalnızca kaynak kod ve kurulan binary kalır. |
 | Dizin izolasyonu | OS-duyarlı varsayılan `sources/` dizini | Launcher kendi indirme/derleme dizinini yönetir ve Ayarlar'dan değiştirilebilir; kullanıcının geliştirme klasörlerindeki yarıda kalmış değişikliklere dokunmaz. |
-| Katalog ve tercihler | Repo içi `catalog.toml`, yerel `settings.json` ve `installed.json` | Araç tanımları tek kaynakta (`dev-launcher` içinde) yaşar; araç bazlı `auto_update` ve özel dizin tercihleri her bilgisayarda ayrı saklanır. |
-| Hafif bağımlılık yığını | `gpui-kit` arka plan executor'ı + sistem `git` (`ls-remote`, `GIT_TERMINAL_PROMPT=0`) | Uzak commit `SHA` kontrolünü `git ls-remote` ile yapmak hem GitHub API'nin kimliksiz 60 istek/saat sınırından kaçınır hem de ekstra HTTP/TLS (`ureq`, `tokio`) ve `libgit2` bağımlılıklarını önler. |
+| Katalog ve tercihler | Gömülü `catalog.toml`, yerel `user_catalog.json`, `icons/`, `settings.json` ve `installed.json` | Gömülü araç tanımları (`description` dahil) tek kaynakta (`catalog.toml`) yaşar; kullanıcı override'ları, özel araçlar ve simge görselleri `<config_dir>/user_catalog.json` ile `<config_dir>/icons/` altında saklanır. `settings.json` ve `installed.json` şemaları geriye dönük uyumlu kalır. |
+| Hafif bağımlılık yığını | `gpui-kit` arka plan executor'ı + sistem `git` (etkileşimsiz SSH/HTTPS) | Uzak commit `SHA` kontrolünü `git ls-remote` (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, `credential.interactive=never`, `BatchMode=yes`) ile yapmak hem GitHub API sınırından hem uygulama içi token/TLS/`libgit2` yükünden kaçınır ve SSH/credential helper ile GitHub, Bitbucket ve GitLab özel depolarını doğal destekler. |
 
 ### İşletim sistemine göre varsayılan dizinler
 
@@ -53,13 +53,13 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü, zamanlayıcı)
   └── launcher-platform
 ```
 
-- **`crates/launcher-platform`:** İşletim sistemini (`macOS`, `Linux`, `Windows`) algılar; varsayılan `sources/`, `config/`, `bin/` ve `knowledge-bank/` yollarını üretir; önkoşulları (`git`, `cargo`, `node`, `dsh`) kontrol eder ve platforma uygun symlink/dosya işlemlerini sağlar.
+- **`crates/launcher-platform`:** İşletim sistemini (`macOS`, `Linux`, `Windows`) algılar; varsayılan `sources/`, `config/`, `icons/`, `bin/` ve `knowledge-bank/` yollarını üretir; dinamik önkoşulları kontrol eder, `PATH` zenginleştirme ve güvenli symlink ekleme/silme işlemlerini sağlar.
 
-- **`crates/launcher-catalog`:** `catalog.toml`, yerel `installed.json` ve `settings.json` (araç bazlı `auto_update`, özel `sources` dizini) dosyalarını yönetir; yerel ve uzak commit `SHA` değerlerini karşılaştırarak araç durumunu hesaplar.
+- **`crates/launcher-catalog`:** Gömülü `catalog.toml`, yerel `user_catalog.json` (override'lar + özel araçlar), `installed.json` ve `settings.json` dosyalarını yönetir; genel Git URL çözümleme/maskeleme, doğrulama, etkin katalog birleştirme ve uzak commit `SHA` durum hesabını yapar.
 
-- **`crates/launcher-installer`:** `cargo_bin`, `knowledge_repo` ve `script_tool` adaptörlerini yürütür; `git clone` / `git pull --ff-only`, `cargo install --locked --force`, symlink bağlantıları ve derleme sonrası `target/` temizliğini uygular; çıktıyı canlı log olarak iletir.
+- **`crates/launcher-installer`:** `cargo_bin`, `knowledge_repo`, `script_tool` ve `custom_command` adaptörlerini yürütür; multi-host SSH/HTTPS `git clone` / `fetch` + `checkout`, URL/dal değişimi, `cargo install --locked --force`, symlink bağlantıları, derleme sonrası `target/` temizliği ve gerçek canlı log akışıyla süreç grubu iptalini uygular.
 
-- **`crates/launcher-app`:** Tek UI katmanıdır; pencereyi çizer, filtreleri (*Tümü / Yüklü / Eksik / Güncelleme Var*), tek tık kur/güncelle aksiyonlarını, araç bazlı `auto_update` anahtarlarını, canlı logu ve Ayarlar ekranını sunar. Uzun süren I/O ve derleme işlerini `cx.background_spawn` ile arka planda çalıştırır.
+- **`crates/launcher-app`:** Tek UI katmanıdır; pencereyi çizer, filtreleri (*Tümü / Yüklü / Eksik / Güncelleme Var*), tek tık kur/güncelle aksiyonlarını, araç bazlı `auto_update` anahtarlarını, canlı logu ve Ayarlar ekranını (Araçlar ve Katalog düzenleyici + özel simge/görsel seçici dahil) sunar. Uzun süren I/O ve derleme işlerini `cx.background_spawn` ile arka planda çalıştırır.
 
 Çekirdek üç crate `gpui-kit`'e bağımlı olmadığı için birim ve entegrasyon testleriyle hızlıca doğrulanır ve paralel worktree'lerde çakışmadan geliştirilir.
 
@@ -69,21 +69,23 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü, zamanlayıcı)
 
 **Her araç aynı durum ve doğrulama akışından geçer.**
 
-1. **Önkoşul kontrolü:** `launcher-platform`, sistemde `git`, `cargo` ve ilgili araç için gerekiyorsa `node`/`dsh` komutlarının bulunup bulunmadığını doğrular.
+1. **Önkoşul kontrolü:** `launcher-platform`, sistemde `git`, `cargo`, `node`, `dsh` ve aktif katalogdaki araçların tüm dinamik `requires` komutlarının bulunup bulunmadığını doğrular.
 
-2. **Durum yükleme:** `launcher-catalog`, `catalog.toml` tanımlarını, yerel `installed.json` (son kurulan commit `SHA`) kayıtlarını ve `settings.json` (araç bazlı `auto_update`, özel dizin) tercihlerini okur.
+2. **Durum yükleme:** `launcher-catalog`, gömülü `catalog.toml` ile yerel `user_catalog.json` kayıtlarını birleştirir; `installed.json` (son kurulan commit `SHA`) ve `settings.json` (araç bazlı `auto_update`, özel dizin) tercihlerini okur.
 
-3. **Uzak sürüm kontrolü:** Her aracın `repo` ve `branch` (`main`) bilgisi için GitHub'daki son commit `SHA` değeri `git ls-remote` (`GIT_TERMINAL_PROMPT=0`) üzerinden sorgulanır.
+3. **Uzak sürüm kontrolü:** Her aracın `repo` (kısa `owner/repo` veya tam HTTPS/SSH URL) ve `branch` bilgisi için uzak depodaki son commit `SHA` değeri `git ls-remote` (etkileşimsiz SSH/HTTPS) üzerinden sorgulanır.
 
 4. **Durum üretme:** Yerel kurulum ve uzak `SHA` karşılaştırılarak her araç için durum belirlenir: `NotInstalled`, `UpToDate`, `UpdateAvailable` veya `CheckFailed`.
 
-5. **Kurulum/güncelleme adaptörü:** Araç `auto_update` kapsamındaysa veya kullanıcı başlattıysa ilgili adaptör çalışır:
+5. **Kurulum/güncelleme adaptörü:** Araç `auto_update` kapsamındaysa veya kullanıcı başlattıysa önce depo senkronize edilir (URL değişmişse `origin` güncellenir, tek `fetch` + `checkout --force -B`), ardından ilgili adaptör çalışır:
 
-   - `cargo_bin`: `git clone` veya `git pull --ff-only`, ardından `cargo install --locked --force` ve varsa `post_install` komutu (`clean-skillcraft install` gibi).
+   - `cargo_bin`: `cargo install --locked --force` ve varsa `post_install` komutu (`clean-skillcraft install` gibi).
 
-   - `knowledge_repo`: `git clone` veya `git pull --ff-only`, ardından `knowledge-bank` veri dizinine ilgili klasör veya `link_subpath` (`principles/`) bağlantısı.
+   - `knowledge_repo`: `knowledge-bank` veri dizinine ilgili klasör veya `link_subpath` (`principles/`) bağlantısı.
 
-   - `script_tool`: `git clone` veya `git pull --ff-only`, ardından önkoşul kontrolüyle (`node`, `dsh`) aracın kendi kurulum/yenileme akışı.
+   - `script_tool`: önkoşul kontrolüyle (`node`, `dsh` vb.) aracın kendi kurulum/yenileme akışı.
+
+   - `custom_command`: kullanıcının tanımladığı serbest kurulum komutu (`install_command`, opsiyonel `working_dir` içinde `sh -c` / `cmd /C`), varsa `post_install`.
 
 6. **Temizlik:** `clean_target = true` tanımlı `cargo_bin` araçlarında kurulum biter bitmez `target/` klasörü `cargo clean` ile silinir.
 
@@ -106,5 +108,9 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü, zamanlayıcı)
 | 4 | `D4-saadettinBerber` | `feat/installer-engine` | `launcher-installer`: adaptörler, canlı log, `target/` temizliği ve geçici git repo testleri | Tamamlandı (`44ddba6`) |
 | 5 | `D5-saadettinBerber` | `feat/gpui-desktop-app` | `launcher-app`: `gpui-kit` penceresi, filtreler, kur/güncelle, `auto_update`, Ayarlar ve ikon | Tamamlandı (`959cd92`) |
 | 6 | `R2` | `main` | v2 tasarım uyarlaması, ortak rozet/eylem kaynakları ve tam uygulama refactor | Tamamlandı |
+| 7 | `D6-saadettinBerber` | `main` | `launcher-platform` & `launcher-catalog`: `user_catalog.json`, `icons/`, genel Git URL, `custom_command` | Tamamlandı |
+| 8 | `D7-saadettinBerber` | `main` | `launcher-installer`: multi-host git sync, canlı log, süreç grubu iptali, `custom_command` | Tamamlandı |
+| 9 | `D8-saadettinBerber` | `main` | `launcher-app`: Ayarlar → Araçlar ve Katalog düzenleyici, özel simge/görsel, dinamik önkoşullar | Tamamlandı |
+| 10 | `R3` | `main` | Tam uygulama ve test refactor | Tamamlandı |
 
 Güncel durum, kabul koşulları ve birleştirme kuralları için [decision.md](decision.md) dosyasını esas al.

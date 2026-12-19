@@ -181,12 +181,14 @@ impl ThemePalette {
                 ToolKind::CargoBin => (0x152238, 0x284775, 0x74AAFF),
                 ToolKind::KnowledgeRepo => (0x0F2B26, 0x1E5E52, 0x3FD6B8),
                 ToolKind::ScriptTool => (0x2D2010, 0x6A4816, 0xFFC14D),
+                ToolKind::CustomCommand => (0x221938, 0x4E3680, 0xB494FF),
             }
         } else {
             match kind {
                 ToolKind::CargoBin => (0xE6EFFD, 0xB8CEF5, 0x1659C4),
                 ToolKind::KnowledgeRepo => (0xE2F4F0, 0xA8DDD2, 0x0A7563),
                 ToolKind::ScriptTool => (0xFBF0DC, 0xE6C78F, 0x8A5800),
+                ToolKind::CustomCommand => (0xF0EBFD, 0xC8B7F5, 0x5B32B4),
             }
         };
         ToolMonogramColors {
@@ -359,5 +361,11 @@ mod tests {
         assert_eq!(parse_hex_color("not-hex"), None);
         assert_eq!(parse_hex_color("#FFF"), None);
         assert_eq!(format_hex_color(0x2D81FF), "#2D81FF");
+    }
+
+    #[test]
+    fn custom_command_monogram_meets_wcag_aa_contrast() {
+        assert!(contrast_ratio(0xB494FF, 0x221938) >= 4.5);
+        assert!(contrast_ratio(0x5B32B4, 0xF0EBFD) >= 4.5);
     }
 }

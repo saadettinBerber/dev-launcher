@@ -7,6 +7,7 @@ use launcher_catalog::ThemePreference;
 use crate::app::LauncherApp;
 use crate::state::SettingsSection;
 use crate::theme::{AccentPreset, ThemePalette};
+use crate::views::catalog_settings::render_tools_catalog_section;
 use crate::widgets::{
     ButtonKind, action_button, indeterminate_bar, industrial_switch, status_badge,
 };
@@ -72,8 +73,8 @@ pub fn render_settings_view(
                 } else {
                     palette.text_secondary
                 })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_settings_section(sec, cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_settings_section(sec, window, cx);
                 }))
                 .child(sec.label()),
         );
@@ -81,6 +82,7 @@ pub fn render_settings_view(
 
     let section_body = match active_section {
         SettingsSection::Appearance => render_appearance_section(app, palette, cx),
+        SettingsSection::Tools => render_tools_catalog_section(app, palette, cx),
         SettingsSection::Sources => render_sources_section(app, palette, cx),
         SettingsSection::AutoUpdate => render_auto_update_section(app, palette, cx),
         SettingsSection::Prerequisites => render_prerequisites_section(app, palette, cx),
@@ -642,6 +644,15 @@ fn render_about_section(app: &LauncherApp, palette: &ThemePalette) -> Div {
                 .child(format!(
                     "Kurulum kaydı: {}",
                     app.paths().installed_file().display()
+                )),
+        )
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(palette.text_secondary)
+                .child(format!(
+                    "Kullanıcı kataloğu: {}",
+                    app.paths().user_catalog_file().display()
                 )),
         )
 }

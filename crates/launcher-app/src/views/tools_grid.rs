@@ -2,11 +2,11 @@ use gpui_kit::{Context, Div, IntoElement, ParentElement, Styled, div, px};
 use launcher_catalog::ToolSpec;
 
 use crate::app::LauncherApp;
-use crate::state::{ToolBadgeKind, ToolRuntime, tool_description, tool_kind_label};
+use crate::state::{ToolBadgeKind, ToolRuntime, display_description, tool_kind_label};
 use crate::theme::ThemePalette;
 use crate::widgets::{
     ButtonKind, action_button_sized, indeterminate_bar, industrial_switch, status_badge,
-    tool_monogram_badge,
+    tool_icon_badge,
 };
 
 pub fn render_tools_grid(
@@ -134,7 +134,13 @@ fn render_tool_card(
                 .flex()
                 .items_start()
                 .gap(px(14.0))
-                .child(tool_monogram_badge(spec, palette))
+                .child(tool_icon_badge(
+                    &spec.effective_monogram(),
+                    spec.kind(),
+                    app.icon_path_for(spec),
+                    52.0,
+                    palette,
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -153,7 +159,7 @@ fn render_tool_card(
                             div()
                                 .text_size(px(12.0))
                                 .text_color(palette.text_secondary)
-                                .child(tool_description(spec.id())),
+                                .child(display_description(spec).to_owned()),
                         )
                         .child(
                             div()

@@ -1,9 +1,12 @@
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use launcher_catalog::{InstalledRecord, InstalledState, ToolKind, ToolSpec};
-use launcher_platform::{LauncherPaths, check_prerequisites, sync_directory_link};
+use launcher_platform::{
+    LauncherPaths, check_prerequisites, remove_directory_link, sync_directory_link,
+};
 
 use crate::error::InstallError;
 use crate::git::sync_repository_cancellable;
@@ -82,7 +85,7 @@ impl<'a> Installer<'a> {
         clean_target_override: Option<bool>,
         on_log: &mut dyn FnMut(&str),
     ) -> Result<InstallResult, InstallError> {
-        let repo_url = spec.github_https_url();
+        let repo_url = spec.git_url();
         self.install_tool_from_url_cancellable(
             spec,
             &repo_url,
@@ -115,7 +118,7 @@ impl<'a> Installer<'a> {
     ) -> Result<InstallResult, InstallError> {
         self.ensure_prerequisites(spec)?;
 
-        let source_dir = self.paths.tool_source_dir(spec.id());
+        let source_dir = self.safe_source_dir(spec.id())?;
         let commit_sha = sync_repository_cancellable(
             repo_url,
             spec.branch(),
@@ -132,6 +135,9 @@ impl<'a> Installer<'a> {
             }
             ToolKind::KnowledgeRepo => self.install_knowledge_repo(spec, &source_dir, on_log)?,
             ToolKind::ScriptTool => self.install_script_tool(spec, &source_dir, cancel, on_log)?,
+            ToolKind::CustomCommand => {
+                self.install_custom_command(spec, &source_dir, cancel, on_log)?
+            }
         };
 
         let timestamp = SystemTime::now()
@@ -150,19 +156,52 @@ impl<'a> Installer<'a> {
         })
     }
 
-    fn ensure_prerequisites(&self, spec: &ToolSpec) -> Result<(), InstallError> {
-        let mut required: Vec<&str> = vec!["git"];
-        match spec.kind() {
-            ToolKind::CargoBin => required.push("cargo"),
-            ToolKind::ScriptTool => {
-                for name in spec.requires() {
-                    required.push(name.as_str());
-                }
+    pub fn uninstall_tool(
+        &self,
+        spec: &ToolSpec,
+        state: &mut InstalledState,
+        remove_source: bool,
+        on_log: &mut dyn FnMut(&str),
+    ) -> Result<(), InstallError> {
+        let source_dir = self.safe_source_dir(spec.id())?;
+
+        if spec.kind() == ToolKind::KnowledgeRepo {
+            let link_path = self.paths.knowledge_link_path(spec.id());
+            if remove_directory_link(&link_path)? {
+                on_log(&format!("Removed link {}", link_path.display()));
             }
-            ToolKind::KnowledgeRepo => {}
         }
 
-        for name in required {
+        if remove_source && source_dir.exists() {
+            on_log(&format!(
+                "Removing source directory {}",
+                source_dir.display()
+            ));
+            fs::remove_dir_all(&source_dir).map_err(|source| InstallError::Io {
+                path: source_dir,
+                source,
+            })?;
+        }
+
+        state.remove(spec.id());
+        Ok(())
+    }
+
+    fn safe_source_dir(&self, tool_id: &str) -> Result<PathBuf, InstallError> {
+        let candidate = self.paths.tool_source_dir(tool_id);
+        let parent_ok = candidate.parent() == Some(self.paths.sources_dir());
+        let file_name_ok = candidate
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| !name.is_empty() && name != "." && name != "..");
+        if !parent_ok || !file_name_ok {
+            return Err(InstallError::UnsafeToolId(tool_id.to_owned()));
+        }
+        Ok(candidate)
+    }
+
+    fn ensure_prerequisites(&self, spec: &ToolSpec) -> Result<(), InstallError> {
+        for name in spec.effective_prerequisites() {
             if !self.prereqs.is_available(name) {
                 return Err(InstallError::MissingPrerequisite {
                     tool_id: spec.id().to_owned(),
@@ -209,13 +248,9 @@ impl<'a> Installer<'a> {
             run_checked_cancellable(self.runner, &clean_cmd, cancel, spec.id(), on_log)?;
         }
 
-        let binary_name = spec.binary().unwrap_or(spec.id());
-        let installed_binary = if cfg!(target_os = "windows") && !binary_name.ends_with(".exe") {
-            self.paths.bin_dir().join(format!("{binary_name}.exe"))
-        } else {
-            self.paths.bin_dir().join(binary_name)
-        };
-        Ok(Some(installed_binary))
+        Ok(Some(
+            self.installed_binary_path(spec.binary().unwrap_or(spec.id())),
+        ))
     }
 
     fn install_knowledge_repo(
@@ -273,4 +308,85 @@ impl<'a> Installer<'a> {
 
         Ok(Some(source_dir.to_path_buf()))
     }
+
+    fn install_custom_command(
+        &self,
+        spec: &ToolSpec,
+        source_dir: &Path,
+        cancel: &AtomicBool,
+        on_log: &mut dyn FnMut(&str),
+    ) -> Result<Option<PathBuf>, InstallError> {
+        let work_dir = resolve_working_dir(spec.id(), source_dir, spec.working_dir())?;
+        let raw_command = spec.install_command().unwrap_or("").trim();
+        if raw_command.is_empty() {
+            return Err(InstallError::MissingInstallCommand {
+                tool_id: spec.id().to_owned(),
+            });
+        }
+
+        on_log(&format!(
+            "Running custom command for {} in {}",
+            spec.id(),
+            work_dir.display()
+        ));
+        let cmd = CommandSpec::shell(raw_command).cwd(&work_dir);
+        run_checked_cancellable(self.runner, &cmd, cancel, spec.id(), on_log)?;
+
+        if let Some((program, rest)) = spec.post_install().split_first() {
+            on_log(&format!("Running post-install for {}", spec.id()));
+            let post_cmd = CommandSpec::new(program).args(rest).cwd(&work_dir);
+            run_checked_cancellable(self.runner, &post_cmd, cancel, spec.id(), on_log)?;
+        }
+
+        let install_path = spec
+            .binary()
+            .map(|name| self.installed_binary_path(name))
+            .unwrap_or_else(|| source_dir.to_path_buf());
+        Ok(Some(install_path))
+    }
+
+    fn installed_binary_path(&self, binary_name: &str) -> PathBuf {
+        if cfg!(target_os = "windows") && !binary_name.ends_with(".exe") {
+            self.paths.bin_dir().join(format!("{binary_name}.exe"))
+        } else {
+            self.paths.bin_dir().join(binary_name)
+        }
+    }
+}
+
+fn resolve_working_dir(
+    tool_id: &str,
+    source_dir: &Path,
+    working_dir: Option<&str>,
+) -> Result<PathBuf, InstallError> {
+    let Some(raw) = working_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(source_dir.to_path_buf());
+    };
+    let rel = Path::new(raw);
+    if rel.is_absolute() {
+        return Err(InstallError::InvalidWorkingDir {
+            tool_id: tool_id.to_owned(),
+            path: raw.to_owned(),
+        });
+    }
+    for component in rel.components() {
+        match component {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(InstallError::InvalidWorkingDir {
+                    tool_id: tool_id.to_owned(),
+                    path: raw.to_owned(),
+                });
+            }
+        }
+    }
+
+    let resolved = source_dir.join(rel);
+    if !resolved.is_dir() {
+        return Err(InstallError::MissingWorkingDir {
+            tool_id: tool_id.to_owned(),
+            path: resolved,
+        });
+    }
+    Ok(resolved)
 }

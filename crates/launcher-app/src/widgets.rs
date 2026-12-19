@@ -1,11 +1,12 @@
-use gpui_kit::{
-    AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
-};
-use launcher_catalog::ToolSpec;
+use std::path::PathBuf;
 
-use crate::state::tool_monogram;
-use crate::theme::ThemePalette;
+use gpui_kit::{
+    AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
+};
+use launcher_catalog::ToolKind;
+
+use crate::theme::{ThemePalette, ToolMonogramColors};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -51,11 +52,45 @@ pub fn app_emblem(palette: &ThemePalette, size: f32) -> Div {
         )
 }
 
-pub fn tool_monogram_badge(spec: &ToolSpec, palette: &ThemePalette) -> Div {
-    let colors = palette.monogram_colors(spec.kind());
+pub fn tool_icon_badge(
+    monogram: &str,
+    kind: ToolKind,
+    icon_path: Option<PathBuf>,
+    size: f32,
+    palette: &ThemePalette,
+) -> AnyElement {
+    let colors = palette.monogram_colors(kind);
+    let fallback_text = monogram.to_owned();
+
+    match icon_path {
+        Some(path) => div()
+            .w(px(size))
+            .h(px(size))
+            .flex_shrink_0()
+            .rounded(px(4.0))
+            .overflow_hidden()
+            .bg(palette.surface_inset)
+            .border_1()
+            .border_color(colors.border)
+            .child(
+                img(path)
+                    .w_full()
+                    .h_full()
+                    .object_fit(ObjectFit::Contain)
+                    .with_fallback(move || {
+                        render_monogram_box(&fallback_text, colors, size).into_any_element()
+                    }),
+            )
+            .into_any_element(),
+        None => render_monogram_box(monogram, colors, size).into_any_element(),
+    }
+}
+
+fn render_monogram_box(monogram: &str, colors: ToolMonogramColors, size: f32) -> Div {
+    let font_size = (size * 0.29).round().max(10.0);
     div()
-        .w(px(52.0))
-        .h(px(52.0))
+        .w(px(size))
+        .h(px(size))
         .flex_shrink_0()
         .rounded(px(4.0))
         .bg(colors.bg)
@@ -64,10 +99,10 @@ pub fn tool_monogram_badge(spec: &ToolSpec, palette: &ThemePalette) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(15.0))
+        .text_size(px(font_size))
         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
         .text_color(colors.text)
-        .child(tool_monogram(spec.id()))
+        .child(monogram.to_owned())
 }
 
 pub fn status_badge(label: &str, color: Hsla, palette: &ThemePalette) -> Div {

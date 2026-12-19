@@ -1,10 +1,11 @@
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::error::CatalogError;
-use crate::manifest::{Catalog, ToolSpec};
+use crate::manifest::{Catalog, ToolSpec, redact_url_credentials};
 use crate::state::InstalledState;
 
 const COMMIT_SHA_HEX_LEN: usize = 40;
+const DEFAULT_GIT_SSH_COMMAND: &str = "ssh -o BatchMode=yes -o ConnectTimeout=15";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolStatus {
@@ -29,9 +30,29 @@ pub trait RemoteCommitLookup {
 pub fn parse_ls_remote_sha(stdout: &str) -> Option<String> {
     let first_line = stdout.lines().next()?.trim();
     let sha = first_line.split_whitespace().next()?;
+    validate_sha(sha)
+}
+
+pub fn parse_ls_remote_sha_for_ref(stdout: &str, expected_ref: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(sha) = parts.next() else {
+            continue;
+        };
+        let Some(ref_name) = parts.next() else {
+            continue;
+        };
+        if ref_name == expected_ref {
+            return validate_sha(sha);
+        }
+    }
+    None
+}
+
+fn validate_sha(raw: &str) -> Option<String> {
     let is_valid =
-        sha.len() == COMMIT_SHA_HEX_LEN && sha.bytes().all(|byte| byte.is_ascii_hexdigit());
-    is_valid.then(|| sha.to_ascii_lowercase())
+        raw.len() == COMMIT_SHA_HEX_LEN && raw.bytes().all(|byte| byte.is_ascii_hexdigit());
+    is_valid.then(|| raw.to_ascii_lowercase())
 }
 
 pub struct GitLsRemoteLookup;
@@ -39,19 +60,39 @@ pub struct GitLsRemoteLookup;
 impl RemoteCommitLookup for GitLsRemoteLookup {
     fn latest_commit_sha(&self, repo_url: &str, branch: &str) -> Result<String, CatalogError> {
         let ref_spec = format!("refs/heads/{branch}");
-        let output = Command::new("git")
+        let safe_repo = redact_url_credentials(repo_url);
+        let mut cmd = Command::new("git");
+        cmd.stdin(Stdio::null())
             .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["ls-remote", repo_url, &ref_spec])
+            .env("GCM_INTERACTIVE", "never");
+        if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+            cmd.env("GIT_SSH_COMMAND", DEFAULT_GIT_SSH_COMMAND);
+        }
+
+        let output = cmd
+            .args([
+                "-c",
+                "credential.interactive=never",
+                "-c",
+                "http.lowSpeedLimit=1000",
+                "-c",
+                "http.lowSpeedTime=15",
+                "ls-remote",
+                "--heads",
+                "--",
+                repo_url,
+                &ref_spec,
+            ])
             .output()
             .map_err(|err| CatalogError::RemoteLookupFailed {
-                repo: repo_url.to_owned(),
-                message: err.to_string(),
+                repo: safe_repo.clone(),
+                message: redact_url_credentials(&err.to_string()),
             })?;
 
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            let stderr = redact_url_credentials(String::from_utf8_lossy(&output.stderr).trim());
             return Err(CatalogError::RemoteLookupFailed {
-                repo: repo_url.to_owned(),
+                repo: safe_repo,
                 message: if stderr.is_empty() {
                     format!("git ls-remote exited with status {}", output.status)
                 } else {
@@ -61,9 +102,11 @@ impl RemoteCommitLookup for GitLsRemoteLookup {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        parse_ls_remote_sha(&stdout).ok_or_else(|| CatalogError::RemoteLookupFailed {
-            repo: repo_url.to_owned(),
-            message: format!("could not parse commit SHA for {ref_spec}"),
+        parse_ls_remote_sha_for_ref(&stdout, &ref_spec).ok_or_else(|| {
+            CatalogError::RemoteLookupFailed {
+                repo: safe_repo,
+                message: format!("could not parse commit SHA for {ref_spec}"),
+            }
         })
     }
 }
@@ -81,7 +124,7 @@ pub fn evaluate_tool_status(
         return ToolStatus::NotInstalled;
     };
 
-    match lookup.latest_commit_sha(&spec.github_https_url(), spec.branch()) {
+    match lookup.latest_commit_sha(&spec.git_url(), spec.branch()) {
         Ok(remote_sha) => {
             let normalized_remote = remote_sha.to_ascii_lowercase();
             if local_sha == normalized_remote {
@@ -120,7 +163,8 @@ pub fn evaluate_catalog(
 #[cfg(test)]
 mod tests {
     use super::{
-        RemoteCommitLookup, ToolStatus, evaluate_catalog, evaluate_tool_status, parse_ls_remote_sha,
+        RemoteCommitLookup, ToolStatus, evaluate_catalog, evaluate_tool_status,
+        parse_ls_remote_sha, parse_ls_remote_sha_for_ref,
     };
     use crate::error::CatalogError;
     use crate::manifest::Catalog;
@@ -153,6 +197,23 @@ mod tests {
         assert_eq!(parse_ls_remote_sha(""), None);
         assert_eq!(parse_ls_remote_sha("not-a-sha\trefs/heads/main\n"), None);
         assert_eq!(parse_ls_remote_sha("123456\trefs/heads/main\n"), None);
+    }
+
+    #[test]
+    fn parses_exact_ref_when_multiple_branches_share_prefix() {
+        let output = format!("{SHA_B}\trefs/heads/main-v2\n{SHA_A}\trefs/heads/main\n");
+        assert_eq!(
+            parse_ls_remote_sha_for_ref(&output, "refs/heads/main"),
+            Some(SHA_A.to_owned())
+        );
+        assert_eq!(
+            parse_ls_remote_sha_for_ref(&output, "refs/heads/main-v2"),
+            Some(SHA_B.to_owned())
+        );
+        assert_eq!(
+            parse_ls_remote_sha_for_ref(&output, "refs/heads/develop"),
+            None
+        );
     }
 
     #[test]

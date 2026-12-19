@@ -46,6 +46,21 @@ pub fn sync_directory_link(target: &Path, link_path: &Path) -> Result<(), Platfo
     create_directory_symlink(target, link_path)
 }
 
+pub fn remove_directory_link(link_path: &Path) -> Result<bool, PlatformError> {
+    match fs::symlink_metadata(link_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            remove_symlink(link_path)?;
+            Ok(true)
+        }
+        Ok(_) => Err(PlatformError::LinkTargetOccupied(link_path.to_path_buf())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(PlatformError::Io {
+            path: link_path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
 #[cfg(unix)]
 fn create_directory_symlink(target: &Path, link_path: &Path) -> Result<(), PlatformError> {
     std::os::unix::fs::symlink(target, link_path).map_err(|source| PlatformError::Io {
@@ -80,7 +95,7 @@ fn remove_symlink(link_path: &Path) -> Result<(), PlatformError> {
 
 #[cfg(test)]
 mod tests {
-    use super::sync_directory_link;
+    use super::{remove_directory_link, sync_directory_link};
     use crate::error::PlatformError;
     use crate::test_support::TempDir;
     use std::fs;
@@ -129,5 +144,26 @@ mod tests {
 
         let err = sync_directory_link(&missing, &link).expect_err("should reject missing target");
         assert!(matches!(err, PlatformError::TargetNotFound(_)));
+    }
+
+    #[test]
+    fn removes_directory_symlink_and_refuses_real_directory() {
+        let root = TempDir::new("remove-link");
+        let target = root.0.join("repo");
+        let link = root.0.join("links").join("my-repo");
+        let real_dir = root.0.join("real-dir");
+        fs::create_dir_all(&target).expect("create target");
+        fs::create_dir_all(&real_dir).expect("create real dir");
+
+        assert!(!remove_directory_link(&link).expect("missing link returns false"));
+
+        sync_directory_link(&target, &link).expect("create symlink");
+        assert!(remove_directory_link(&link).expect("remove symlink returns true"));
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert!(target.is_dir());
+
+        let err = remove_directory_link(&real_dir).expect_err("should refuse real dir");
+        assert!(matches!(err, PlatformError::LinkTargetOccupied(_)));
+        assert!(real_dir.is_dir());
     }
 }

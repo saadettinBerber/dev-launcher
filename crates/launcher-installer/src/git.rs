@@ -1,12 +1,145 @@
+use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+use launcher_catalog::redact_url_credentials;
 use launcher_platform::ensure_dir;
 
 use crate::error::InstallError;
-use crate::runner::{CommandRunner, CommandSpec, run_checked_cancellable};
+use crate::runner::{CommandOutput, CommandRunner, CommandSpec};
 
 const COMMIT_SHA_HEX_LEN: usize = 40;
+const DEFAULT_GIT_SSH_COMMAND: &str = "ssh -o BatchMode=yes -o ConnectTimeout=15";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitErrorKind {
+    SshHostKey,
+    SshAuth,
+    HttpsAuth,
+    BranchNotFound,
+    NetworkTimeout,
+    Other,
+}
+
+pub fn classify_git_failure(
+    repo_url: &str,
+    branch: &str,
+    details: &str,
+) -> (GitErrorKind, Option<String>) {
+    let lower = details.to_ascii_lowercase();
+    if lower.contains("host key verification failed") || lower.contains("known_hosts") {
+        let host = extract_ssh_host(repo_url).unwrap_or("sunucu");
+        return (
+            GitErrorKind::SshHostKey,
+            Some(format!(
+                "SSH sunucu anahtarı doğrulanamadı ({host}). Terminalde bir kez `ssh -T git@{host}` çalıştırıp onaylayın."
+            )),
+        );
+    }
+    if lower.contains("permission denied (publickey")
+        || lower.contains("publickey")
+        || (repo_url.starts_with("git@") || repo_url.starts_with("ssh://"))
+            && lower.contains("could not read from remote repository")
+    {
+        return (
+            GitErrorKind::SshAuth,
+            Some(
+                "SSH kimlik doğrulaması başarısız. Anahtarın ssh-agent içinde yüklü olduğunu (`ssh-add -l`) ve git sağlayıcısında tanımlı olduğunu kontrol edin."
+                    .to_owned(),
+            ),
+        );
+    }
+    if lower.contains("terminal prompts disabled")
+        || lower.contains("authentication failed")
+        || lower.contains("could not read username")
+        || lower.contains("could not read password")
+        || lower.contains("repository") && lower.contains("not found")
+    {
+        return (
+            GitErrorKind::HttpsAuth,
+            Some(
+                "HTTPS kimlik doğrulaması başarısız veya depo erişilemiyor. Git credential helper (Keychain / GCM) yapılandırın ya da SSH URL kullanın."
+                    .to_owned(),
+            ),
+        );
+    }
+    if lower.contains("couldn't find remote ref")
+        || lower.contains("remote branch") && lower.contains("not found")
+    {
+        return (
+            GitErrorKind::BranchNotFound,
+            Some(format!("Uzak depoda '{branch}' dalı bulunamadı.")),
+        );
+    }
+    if lower.contains("could not resolve host")
+        || lower.contains("timed out")
+        || lower.contains("failed to connect")
+        || lower.contains("network is unreachable")
+    {
+        return (
+            GitErrorKind::NetworkTimeout,
+            Some(
+                "Uzak sunucuya ulaşılamadı. İnternet veya VPN bağlantınızı kontrol edin."
+                    .to_owned(),
+            ),
+        );
+    }
+    (GitErrorKind::Other, None)
+}
+
+fn extract_ssh_host(repo_url: &str) -> Option<&str> {
+    if let Some(rest) = repo_url.strip_prefix("ssh://") {
+        let after_user = rest.split_once('@').map_or(rest, |(_, host)| host);
+        let host_port = after_user.split('/').next()?;
+        return host_port.split(':').next().filter(|host| !host.is_empty());
+    }
+    let (_, rest) = repo_url.split_once('@')?;
+    let (host, _) = rest.split_once(':')?;
+    (!host.is_empty()).then_some(host)
+}
+
+fn git_command(args: &[&str], cwd: Option<&Path>) -> CommandSpec {
+    let mut cmd = CommandSpec::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .args(["-c", "credential.interactive=never"]);
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        cmd = cmd.env("GIT_SSH_COMMAND", DEFAULT_GIT_SSH_COMMAND);
+    }
+    cmd = cmd.args(args.iter().copied());
+    if let Some(dir) = cwd {
+        cmd = cmd.cwd(dir);
+    }
+    cmd
+}
+
+fn run_git_checked(
+    runner: &dyn CommandRunner,
+    spec: &CommandSpec,
+    cancel: &AtomicBool,
+    tool_id: &str,
+    repo_url: &str,
+    branch: &str,
+    on_log: &mut dyn FnMut(&str),
+) -> Result<CommandOutput, InstallError> {
+    let output = runner.run_cancellable(spec, cancel, tool_id, &mut |line| {
+        on_log(&redact_url_credentials(line));
+    })?;
+    if !output.success {
+        let safe_repo = redact_url_credentials(repo_url);
+        let safe_details = redact_url_credentials(&output.failure_details());
+        let (_, hint) = classify_git_failure(repo_url, branch, &safe_details);
+        if let Some(ref hint_text) = hint {
+            on_log(&format!("İpucu: {hint_text}"));
+        }
+        return Err(InstallError::GitFailed {
+            repo_url: safe_repo,
+            hint,
+            details: safe_details,
+        });
+    }
+    Ok(output)
+}
 
 pub fn sync_repository(
     repo_url: &str,
@@ -36,60 +169,186 @@ pub(crate) fn sync_repository_cancellable(
     tool_id: &str,
     on_log: &mut dyn FnMut(&str),
 ) -> Result<String, InstallError> {
+    let safe_repo = redact_url_credentials(repo_url);
+
     if dest_dir.join(".git").exists() {
-        on_log(&format!("Updating {} ({branch})", dest_dir.display()));
-        let fetch = CommandSpec::new("git")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["fetch", "origin", branch])
-            .cwd(dest_dir);
-        run_checked_cancellable(runner, &fetch, cancel, tool_id, on_log)?;
+        sync_existing_remote(runner, cancel, tool_id, repo_url, branch, dest_dir, on_log)?;
 
-        let checkout = CommandSpec::new("git")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["checkout", branch])
-            .cwd(dest_dir);
-        run_checked_cancellable(runner, &checkout, cancel, tool_id, on_log)?;
+        on_log(&format!("Fetching {} ({branch})", dest_dir.display()));
+        let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+        let fetch = git_command(
+            &["fetch", "--prune", "origin", "--", &refspec],
+            Some(dest_dir),
+        );
+        run_git_checked(runner, &fetch, cancel, tool_id, repo_url, branch, on_log)?;
 
-        let pull = CommandSpec::new("git")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["pull", "--ff-only", "origin", branch])
-            .cwd(dest_dir);
-        run_checked_cancellable(runner, &pull, cancel, tool_id, on_log)?;
+        let remote_ref = format!("refs/remotes/origin/{branch}");
+        let checkout = git_command(
+            &[
+                "checkout",
+                "--force",
+                "--no-track",
+                "-B",
+                branch,
+                &remote_ref,
+            ],
+            Some(dest_dir),
+        );
+        run_git_checked(runner, &checkout, cancel, tool_id, repo_url, branch, on_log)?;
     } else {
+        prepare_clean_clone_dir(dest_dir)?;
         if let Some(parent) = dest_dir.parent() {
             ensure_dir(parent)?;
         }
-        on_log(&format!("Cloning {repo_url} ({branch})"));
+        on_log(&format!("Cloning {safe_repo} ({branch})"));
         let dest = dest_dir.to_string_lossy().into_owned();
-        let clone = CommandSpec::new("git")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args([
+        let clone = git_command(
+            &[
                 "clone",
                 "--branch",
                 branch,
                 "--single-branch",
+                "--",
                 repo_url,
                 &dest,
-            ]);
-        run_checked_cancellable(runner, &clone, cancel, tool_id, on_log)?;
+            ],
+            None,
+        );
+        if let Err(err) = run_git_checked(runner, &clone, cancel, tool_id, repo_url, branch, on_log)
+        {
+            let _ = fs::remove_dir_all(dest_dir);
+            return Err(err);
+        }
     }
 
-    let rev_parse = CommandSpec::new("git")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["rev-parse", "HEAD"])
-        .cwd(dest_dir);
-    let output = run_checked_cancellable(runner, &rev_parse, cancel, tool_id, on_log)?;
+    let rev_parse = git_command(&["rev-parse", "HEAD"], Some(dest_dir));
+    let output = run_git_checked(
+        runner, &rev_parse, cancel, tool_id, repo_url, branch, on_log,
+    )?;
     let raw_sha = output.stdout.trim();
     if is_valid_commit_sha(raw_sha) {
         Ok(raw_sha.to_ascii_lowercase())
     } else {
         Err(InstallError::InvalidCommitSha {
-            repo_url: repo_url.to_owned(),
+            repo_url: safe_repo,
             raw: raw_sha.to_owned(),
         })
     }
 }
 
+fn sync_existing_remote(
+    runner: &dyn CommandRunner,
+    cancel: &AtomicBool,
+    tool_id: &str,
+    repo_url: &str,
+    branch: &str,
+    dest_dir: &Path,
+    on_log: &mut dyn FnMut(&str),
+) -> Result<(), InstallError> {
+    let get_url = git_command(&["remote", "get-url", "origin"], Some(dest_dir));
+    let output = runner.run_cancellable(&get_url, cancel, tool_id, &mut |_| {})?;
+    let safe_repo = redact_url_credentials(repo_url);
+
+    if !output.success {
+        on_log(&format!("Adding origin remote {safe_repo}"));
+        let add_remote = git_command(&["remote", "add", "origin", "--", repo_url], Some(dest_dir));
+        run_git_checked(
+            runner,
+            &add_remote,
+            cancel,
+            tool_id,
+            repo_url,
+            branch,
+            on_log,
+        )?;
+        return Ok(());
+    }
+
+    let current_url = output.stdout.trim();
+    if current_url != repo_url {
+        on_log(&format!("Updating origin remote to {safe_repo}"));
+        let set_url = git_command(
+            &["remote", "set-url", "origin", "--", repo_url],
+            Some(dest_dir),
+        );
+        run_git_checked(runner, &set_url, cancel, tool_id, repo_url, branch, on_log)?;
+    }
+
+    Ok(())
+}
+
+fn prepare_clean_clone_dir(dest_dir: &Path) -> Result<(), InstallError> {
+    if !dest_dir.exists() {
+        return Ok(());
+    }
+    let mut entries = fs::read_dir(dest_dir).map_err(|source| InstallError::Io {
+        path: dest_dir.to_path_buf(),
+        source,
+    })?;
+    if entries.next().is_none() {
+        fs::remove_dir(dest_dir).map_err(|source| InstallError::Io {
+            path: dest_dir.to_path_buf(),
+            source,
+        })?;
+        return Ok(());
+    }
+    Err(InstallError::Io {
+        path: dest_dir.to_path_buf(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "destination directory exists and is not a git repository",
+        ),
+    })
+}
+
 fn is_valid_commit_sha(value: &str) -> bool {
     value.len() == COMMIT_SHA_HEX_LEN && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GitErrorKind, classify_git_failure};
+
+    #[test]
+    fn classifies_common_ssh_https_branch_and_network_errors() {
+        let (kind, hint) = classify_git_failure(
+            "git@bitbucket.org:team/repo.git",
+            "main",
+            "Host key verification failed.",
+        );
+        assert_eq!(kind, GitErrorKind::SshHostKey);
+        assert!(hint.expect("hint expected").contains("bitbucket.org"));
+
+        let (kind, hint) = classify_git_failure(
+            "git@github.com:org/private.git",
+            "main",
+            "git@github.com: Permission denied (publickey).",
+        );
+        assert_eq!(kind, GitErrorKind::SshAuth);
+        assert!(hint.expect("hint expected").contains("ssh-agent"));
+
+        let (kind, hint) = classify_git_failure(
+            "https://bitbucket.org/team/repo.git",
+            "main",
+            "fatal: could not read Username for 'https://bitbucket.org': terminal prompts disabled",
+        );
+        assert_eq!(kind, GitErrorKind::HttpsAuth);
+        assert!(hint.expect("hint expected").contains("credential helper"));
+
+        let (kind, hint) = classify_git_failure(
+            "https://gitlab.com/org/repo.git",
+            "release/v2",
+            "fatal: couldn't find remote ref refs/heads/release/v2",
+        );
+        assert_eq!(kind, GitErrorKind::BranchNotFound);
+        assert!(hint.expect("hint expected").contains("release/v2"));
+
+        let (kind, hint) = classify_git_failure(
+            "https://git.internal/team/repo.git",
+            "main",
+            "fatal: unable to access: Failed to connect: Connection timed out",
+        );
+        assert_eq!(kind, GitErrorKind::NetworkTimeout);
+        assert!(hint.expect("hint expected").contains("VPN"));
+    }
 }
