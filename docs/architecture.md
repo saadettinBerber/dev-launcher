@@ -10,7 +10,7 @@
 
 - **Kapsam içi:** Gömülü 7 araç (`kb` (`knowledge-bank`), `notion-page` (`notion-styles-page`), `clean-skillcraft`, `law-of-demeter`, `coding-principles`, `clean-software-concerns`, `dsh-bridge`), tüm araçların Ayarlar'dan düzenlenmesi (ad, açıklama, repo URL, branch, kurulum türü/parametreleri, özel monogram veya yerel görsel simge) ve kullanıcının eklediği özel depolar / `custom_command` projeleri.
 
-- **Kapsam dışı:** Uygulama içi token/parola kasası (sistem `git` kimlik bilgileri kullanılır), GitHub Releases üretimi ve sistem tepsisi (`tray`) yaşam döngüsü.
+- **Kapsam dışı:** Uygulama içi token/parola kasası (sistem `git` kimlik bilgileri kullanılır) ve sistem tepsisi (`tray`) yaşam döngüsü.
 
 - **Kullanıcı deneyimi:** Uygulama ikonuyla doğrudan açılan sade bir masaüstü penceresidir; araçların kurulum durumunu gösterir, tek tıkla kurulum/güncelleme yapar ve araç bazlı otomatik güncelleme (`auto_update`) sunar.
 
@@ -46,10 +46,11 @@
 
 ```text
 launcher-app (gpui-kit = "=0.11.0" arayüzü)     launcher-cli (dev-launcher-cli, clap, --json, sıfır GUI bağımlılığı)
-              \                                              /
-               └────────── launcher-installer (LauncherWorkspace, git, adaptörler, canlı log, temizlik)
-                             ├── launcher-catalog (catalog.toml, user_catalog.json, icons, installed.json, settings.json, SHA)
-                             └── launcher-platform (OS dizinleri, önkoşullar, dosya/symlink işlemleri)
+        \                                                      /
+         ├── launcher-self-update (GitHub Releases + kaynak derleme yedeği, self-replace)
+         └────────── launcher-installer (LauncherWorkspace, git, adaptörler, canlı log, temizlik)
+                       ├── launcher-catalog (catalog.toml, user_catalog.json, icons, installed.json, settings.json, SHA)
+                       └── launcher-platform (OS dizinleri, önkoşullar, dosya/symlink işlemleri)
 ```
 
 - **`crates/launcher-platform`:** İşletim sistemini (`macOS`, `Linux`, `Windows`) algılar; varsayılan `sources/`, `config/`, `icons/`, `bin/` ve `knowledge-bank/` yollarını üretir; dinamik önkoşulları kontrol eder, `PATH` zenginleştirme ve güvenli symlink ekleme/silme işlemlerini sağlar.
@@ -61,6 +62,8 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü)     launcher-cli (dev-launcher-cli
 - **`crates/launcher-app`:** Tek UI katmanıdır; pencereyi çizer, filtreleri (*Tümü / Yüklü / Eksik / Güncelleme Var*), tek tık kur/güncelle aksiyonlarını, araç bazlı `auto_update` anahtarlarını, canlı logu ve Ayarlar ekranını (Araçlar ve Katalog düzenleyici + özel simge/görsel seçici dahil) sunar. Uzun süren I/O ve derleme işlerini `cx.background_spawn` ile arka planda çalıştırır.
 
 - **`crates/launcher-cli` (`dev-launcher-cli`):** Ajanlar ve terminal kullanıcıları için `gpui-kit` bağımlılığı olmayan ayrı CLI crate'idir. `LauncherWorkspace` üzerinde `list/show/status/doctor/install/update/uninstall`, `tool add/edit/reset/remove` ve `config get/set` komutlarını etkileşimsiz çalıştırır; `--json` modunda `stdout`'a yalnızca `schema_version = 1` zarflı JSON, canlı logları `stderr`'e yazar ve deterministik çıkış kodları (`0`–`4`) döndürür.
+
+- **`crates/launcher-self-update`:** `dev-launcher` uygulamasının `gpui-kit` bağımlılığı olmayan hibrit öz-güncelleme crate'idir. Önce GitHub Releases (`vX.Y.Z` + `SHA256SUMS.txt` doğrulama + güvenli `.tar.gz`/`.zip` açma) akışını dener; depo özel (*private*) olduğu için erişilemiyorsa veya release yoksa `git ls-remote` + `cargo build --release --locked -p launcher-app` yedeğine düşer ve `self-replace` ile ikili değişimini güvenli biçimde yürütür.
 
 Çekirdek üç crate `gpui-kit`'e bağımlı olmadığı için birim ve entegrasyon testleriyle hızlıca doğrulanır ve paralel worktree'lerde çakışmadan geliştirilir.
 
@@ -117,5 +120,9 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü)     launcher-cli (dev-launcher-cli
 | 12 | `D10-saadettinBerber` | `main` | `launcher-cli` (`dev-launcher-cli`): minimal `clap`, `CliEnv`, sorgu ve yaşam döngüsü komutları | Tamamlandı |
 | 13 | `D11-saadettinBerber` | `main` | `launcher-cli`: `tool`/`config` komutları ve gerçek binary entegrasyon testleri | Tamamlandı |
 | 14 | `R4` | `main` | CLI + ortak katman refactor ve 4 zorunlu kontrol | Tamamlandı |
+| 15 | `D12-saadettinBerber` | `feat/self-update` | `launcher-self-update`: hibrit öz-güncelleme motoru ve mock testler | Tamamlandı |
+| 16 | `D13-saadettinBerber` | `feat/self-update` | `launcher-app`: `art.jpeg` ikonu, `build.rs` ve öz-güncelleme arayüzü | Tamamlandı |
+| 17 | `D14-saadettinBerber` | `feat/self-update` | `.github/workflows/release.yml`: 5 hedef için `launcher-app` + `dev-launcher-cli` | Tamamlandı |
+| 18 | `R5` | `feat/self-update` | Öz-güncelleme refactor, `rust-check` ve 4 zorunlu kontrol | Tamamlandı |
 
 Güncel durum, kabul koşulları ve birleştirme kuralları için [decision.md](decision.md) dosyasını esas al.

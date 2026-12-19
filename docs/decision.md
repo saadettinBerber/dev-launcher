@@ -4,7 +4,7 @@
 
 **Geliştirme dili** Rust
 
-**19 Aralık 2026** · Planlanan tüm işler (`D1-saadettinBerber`–`D11-saadettinBerber`, `R1`–`R4`) tamamlandı. v2 masaüstü uygulaması, düzenlenebilir katalog, özel Git depoları, özel kurulum komutu, araç simgesi/görseli ve ajan/terminal CLI katmanı (`dev-launcher-cli`) uygulandı.
+**19 Aralık 2026** · Planlanan tüm işler (`D1-saadettinBerber`–`D14-saadettinBerber`, `R1`–`R5`) tamamlandı. `feat/self-update` dalında hibrit öz-güncelleme (`launcher-self-update`), `art.jpeg` uygulama görseli, `build.rs` commit SHA gömme ve 3-OS Release CI (`launcher-app` + `dev-launcher-cli`) uygulandı.
 
 ## Kaynaklar
 
@@ -26,7 +26,8 @@
 - **Kurulum ve güncelleme modeli:** GitHub Releases yerine kaynaktan kurulum (`git clone` / `git fetch` + `checkout`) ve yerel `installed.json` ile uzak commit `SHA` karşılaştırması kullanılır. Mevcut `cargo_bin`, `knowledge_repo`, `script_tool` türlerine ek olarak 4. esnek tür `custom_command` (`install_command` + opsiyonel `working_dir`, `post_install`, `requires`, `binary`) eklenir. Uzak `SHA` sorgusu (`git ls-remote`) ve klon/güncelleme, her aracın düzenlenebilir `repo` URL'si ve `branch` değeri üzerinden çalışır. Derleme sonrası `target/` klasörü otomatik temizlenir (`cargo clean`).
 - **İşletim sistemine duyarlı dizinler:** Kaynak kodlar işletim sistemine göre varsayılan `sources/` dizininde (`macOS: ~/Library/Application Support/dev-launcher/sources`, `Linux: ~/.local/share/dev-launcher/sources`, `Windows: %LOCALAPPDATA%\dev-launcher\sources`) tutulur ve Ayarlar'dan değiştirilebilir; kullanıcının geliştirme klasörlerine dokunulmaz.
 - **Otomatik güncelleme:** Araç bazlı `auto_update` tercihi her bilgisayardaki yerel `settings.json` dosyasında saklanır.
-- **Workspace yapısı:** Derleme hızı, sıfır GUI bağımlılıklı CLI ve paralel worktree çalışması için 5 crate: `launcher-platform`, `launcher-catalog`, `launcher-installer`, `launcher-app` (GPUI), `launcher-cli` (`dev-launcher-cli`).
+- **Workspace yapısı:** Derleme hızı, sıfır GUI bağımlılıklı CLI ve paralel worktree çalışması için 6 crate: `launcher-platform`, `launcher-catalog`, `launcher-installer`, `launcher-self-update`, `launcher-app` (GPUI), `launcher-cli` (`dev-launcher-cli`).
+- **Hibrit öz-güncelleme (`crates/launcher-self-update`):** `dev-launcher` kendini önce GitHub Releases (`saadettinBerber/dev-launcher`, `vX.Y.Z` semver + `SHA256SUMS.txt` doğrulama) üzerinden kontrol eder. Release yoksa, depo özel (*private*) olduğu için erişilemiyorsa veya platform paketi eksikse otomatik olarak kaynaktan derlemeye (`git ls-remote` + `DEV_LAUNCHER_BUILD_SHA` kıyaslama + `cargo build --release --locked -p launcher-app` + opsiyonel `cargo clean`) düşer. İkili değişimi `self-replace` ile güvenli biçimde yapılır; Linux `/proc/self/exe (deleted)` sorununu önlemek için `current_exe()` değişimden önce alınır. Release CI (`v*.*.*`) 3 işletim sisteminde 5 hedef için hem `launcher-app` hem `dev-launcher-cli` paketlerini ve `SHA256SUMS.txt` dosyasını üretir.
 - **Ajan ve terminal CLI katmanı (`crates/launcher-cli` / `dev-launcher-cli`):** `gpui-kit` bağımlılığı olmadan derlenen ayrı workspace crate'i (*Effective Rust* Item 25 & 26). Minimal `clap` (`derive`, `default-features = false`, `features = ["std", "derive", "help", "usage", "error-context"]`) kullanır. Tüm komutlar (`list`, `show`, `status`, `doctor`, `install`, `update`, `uninstall`, `tool add/edit/reset/remove`, `config get/set`) etkileşimsizdir; `--json` modunda `stdout`'a yalnızca şemalı JSON (`schema_version = 1`), canlı loglar `stderr`'e gider; deterministik çıkış kodları (`0` başarılı, `1` çalışma/git/kurulum hatası, `2` argüman/doğrulama, `3` eksik önkoşul, `4` araç bulunamadı) garanti edilir.
 - **Ortak koordinasyon katmanı (sıfır tekrar, sıfır gereksiz crate):** Ortam yükleme, dinamik önkoşul toplama, simge içe aktarma/temizlik ve katalog CRUD akışları `launcher-platform`, `launcher-catalog` ve `launcher-installer` (`LauncherWorkspace`) içine taşınır; hem `launcher-app` hem `launcher-cli` aynı tek doğruluk kaynağını kullanır.
 
@@ -59,6 +60,9 @@
 | `D9-saadettinBerber` — Ortak koordinasyon katmanı (`LauncherWorkspace` + ortak yardımcılar) | `LauncherPaths` override'ları, `missing_prerequisites`, simge ve katalog yardımcıları, `LauncherWorkspace` çekirdek crate'lere taşınır; `launcher-app` tekrardan arındırılıp aynı tek doğruluk kaynağını kullanır. | Tamamlandı |
 | `D10-saadettinBerber` — `launcher-cli` iskeleti, sorgu ve yaşam döngüsü komutları | Minimal `clap`, `src/lib.rs` (`CliEnv`) + ince `src/main.rs`, `--json` zarfı/çıkış kodları ve `list/show/status/doctor/install/update/uninstall` komutları mock birim testleriyle doğrulanır. | Tamamlandı |
 | `D11-saadettinBerber` — `launcher-cli` katalog/ayar komutları ve entegrasyon testleri | `tool add/edit/reset/remove` ve `config get/set` komutları çalışır; gerçek `dev-launcher-cli` ikilisiyle geçici dizin ve yerel bare git depolarında uçtan uca testler yeşil geçer. | Tamamlandı |
+| `D12-saadettinBerber` — `launcher-self-update` (hibrit öz-güncelleme motoru) | GitHub Release kontrolü (`ureq` + `sha2` + `.tar.gz`/`.zip`), private/404/eksik asset durumunda kaynak derleme yedeği (`git ls-remote` + `cargo build --release`), `self-replace` ve yeniden başlatma mock testlerle doğrulanır. | Tamamlandı |
+| `D13-saadettinBerber` — `launcher-app` (`art.jpeg` ikonu, `build.rs`, öz-güncelleme arayüzü) | `art.jpeg` kırpılmış uygulama ikonu eklenir; `build.rs` `DEV_LAUNCHER_BUILD_SHA` gömer; üst çubukta güncelleme hapı, *Ayarlar → Hakkında* bölümünde kontrol/güncelle/iptal akışı ve Canlı Log yayını çalışır. | Tamamlandı |
+| `D14-saadettinBerber` — 3 işletim sistemi Release CI | `.github/workflows/release.yml`, `v*.*.*` etiketinde 5 hedef için hem `launcher-app` hem `dev-launcher-cli` arşivlerini ve GNU biçimli `SHA256SUMS.txt` dosyasını üretip Release olarak yayınlar. | Tamamlandı |
 
 ## Çalışma sırası
 
@@ -79,6 +83,10 @@
 | 12 | `D10-saadettinBerber` | `main` | `D9-saadettinBerber` doğrulandı |
 | 13 | `D11-saadettinBerber` | `main` | `D10-saadettinBerber` doğrulandı |
 | 14 | `R4` — CLI + ortak katman refactor ve doğrulama | `main` | `D11-saadettinBerber` doğrulandı |
+| 15 | `D12-saadettinBerber` | `feat/self-update` | `R4` tamamlandı; hibrit öz-güncelleme onaylandı |
+| 16 | `D13-saadettinBerber` | `feat/self-update` | `D12-saadettinBerber` doğrulandı |
+| 17 | `D14-saadettinBerber` | `feat/self-update` | `D12-saadettinBerber` ve `D13-saadettinBerber` doğrulandı |
+| 18 | `R5` — Öz-güncelleme refactor, `rust-check` ve 4 zorunlu kontrol | `feat/self-update` | `D14-saadettinBerber` doğrulandı |
 
 ## Birleştirme kuralları
 
