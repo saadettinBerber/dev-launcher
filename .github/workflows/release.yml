@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional version tag to verify against Cargo.toml (e.g. v0.1.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+            ext: tar.gz
+            bin_ext: ""
+          - os: macos-14
+            target: x86_64-apple-darwin
+            ext: tar.gz
+            bin_ext: ""
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+            bin_ext: ""
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            ext: tar.gz
+            bin_ext: ""
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            ext: zip
+            bin_ext: ".exe"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GPUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake pkg-config \
+            libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libssl-dev libzstd-dev libvulkan1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Verify release tag matches workspace version
+        shell: bash
+        env:
+          EXPECTED_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          if [ -z "$EXPECTED_TAG" ]; then
+            echo "No tag provided for workflow_dispatch; skipping version match check."
+            exit 0
+          fi
+          WS_VERSION="$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
+          if [ "$EXPECTED_TAG" != "v${WS_VERSION}" ]; then
+            echo "Tag $EXPECTED_TAG does not match workspace version v${WS_VERSION}"
+            exit 1
+          fi
+
+      - name: Build launcher-app and dev-launcher-cli
+        env:
+          DEV_LAUNCHER_BUILD_SHA: ${{ github.sha }}
+        run: cargo build --release --locked -p launcher-app -p launcher-cli --target ${{ matrix.target }}
+
+      - name: Package Unix archives
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          RELEASE_DIR="target/${{ matrix.target }}/release"
+          tar -C "$RELEASE_DIR" -czf "dist/launcher-app-${{ matrix.target }}.${{ matrix.ext }}" launcher-app
+          tar -C "$RELEASE_DIR" -czf "dist/dev-launcher-cli-${{ matrix.target }}.${{ matrix.ext }}" dev-launcher-cli
+
+      - name: Package Windows archives
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $releaseDir = "target/${{ matrix.target }}/release"
+          Compress-Archive -Path "$releaseDir/launcher-app.exe" -DestinationPath "dist/launcher-app-${{ matrix.target }}.${{ matrix.ext }}" -Force
+          Compress-Archive -Path "$releaseDir/dev-launcher-cli.exe" -DestinationPath "dist/dev-launcher-cli-${{ matrix.target }}.${{ matrix.ext }}" -Force
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          LC_ALL=C sha256sum launcher-app-* dev-launcher-cli-* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/* --generate-notes
