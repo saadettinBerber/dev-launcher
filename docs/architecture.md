@@ -45,12 +45,11 @@
 **Bağımlılıklar tek yönde aşağı akar; `gpui-kit` yalnızca `launcher-app` katmanında bulunur.**
 
 ```text
-launcher-app (gpui-kit = "=0.11.0" arayüzü, zamanlayıcı)
-  ├── launcher-installer (git clone/pull, cargo install, symlink, cargo clean)
-  │     ├── launcher-catalog (catalog.toml, installed.json, settings.json, SHA)
-  │     └── launcher-platform (OS dizinleri, önkoşullar, dosya/symlink işlemleri)
-  ├── launcher-catalog
-  └── launcher-platform
+launcher-app (gpui-kit = "=0.11.0" arayüzü)     launcher-cli (dev-launcher-cli, clap, --json, sıfır GUI bağımlılığı)
+              \                                              /
+               └────────── launcher-installer (LauncherWorkspace, git, adaptörler, canlı log, temizlik)
+                             ├── launcher-catalog (catalog.toml, user_catalog.json, icons, installed.json, settings.json, SHA)
+                             └── launcher-platform (OS dizinleri, önkoşullar, dosya/symlink işlemleri)
 ```
 
 - **`crates/launcher-platform`:** İşletim sistemini (`macOS`, `Linux`, `Windows`) algılar; varsayılan `sources/`, `config/`, `icons/`, `bin/` ve `knowledge-bank/` yollarını üretir; dinamik önkoşulları kontrol eder, `PATH` zenginleştirme ve güvenli symlink ekleme/silme işlemlerini sağlar.
@@ -60,6 +59,8 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü, zamanlayıcı)
 - **`crates/launcher-installer`:** `cargo_bin`, `knowledge_repo`, `script_tool` ve `custom_command` adaptörlerini yürütür; multi-host SSH/HTTPS `git clone` / `fetch` + `checkout`, URL/dal değişimi, `cargo install --locked --force`, symlink bağlantıları, derleme sonrası `target/` temizliği ve gerçek canlı log akışıyla süreç grubu iptalini uygular.
 
 - **`crates/launcher-app`:** Tek UI katmanıdır; pencereyi çizer, filtreleri (*Tümü / Yüklü / Eksik / Güncelleme Var*), tek tık kur/güncelle aksiyonlarını, araç bazlı `auto_update` anahtarlarını, canlı logu ve Ayarlar ekranını (Araçlar ve Katalog düzenleyici + özel simge/görsel seçici dahil) sunar. Uzun süren I/O ve derleme işlerini `cx.background_spawn` ile arka planda çalıştırır.
+
+- **`crates/launcher-cli` (`dev-launcher-cli`):** Ajanlar ve terminal kullanıcıları için `gpui-kit` bağımlılığı olmayan ayrı CLI crate'idir. `LauncherWorkspace` üzerinde `list/show/status/doctor/install/update/uninstall`, `tool add/edit/reset/remove` ve `config get/set` komutlarını etkileşimsiz çalıştırır; `--json` modunda `stdout`'a yalnızca `schema_version = 1` zarflı JSON, canlı logları `stderr`'e yazar ve deterministik çıkış kodları (`0`–`4`) döndürür.
 
 Çekirdek üç crate `gpui-kit`'e bağımlı olmadığı için birim ve entegrasyon testleriyle hızlıca doğrulanır ve paralel worktree'lerde çakışmadan geliştirilir.
 
@@ -112,5 +113,9 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü, zamanlayıcı)
 | 8 | `D7-saadettinBerber` | `main` | `launcher-installer`: multi-host git sync, canlı log, süreç grubu iptali, `custom_command` | Tamamlandı |
 | 9 | `D8-saadettinBerber` | `main` | `launcher-app`: Ayarlar → Araçlar ve Katalog düzenleyici, özel simge/görsel, dinamik önkoşullar | Tamamlandı |
 | 10 | `R3` | `main` | Tam uygulama ve test refactor | Tamamlandı |
+| 11 | `D9-saadettinBerber` | `main` | Ortak koordinasyon katmanı (`LauncherWorkspace`, simge/önkoşul yardımcıları) ve `launcher-app` sadeleştirmesi | Tamamlandı |
+| 12 | `D10-saadettinBerber` | `main` | `launcher-cli` (`dev-launcher-cli`): minimal `clap`, `CliEnv`, sorgu ve yaşam döngüsü komutları | Tamamlandı |
+| 13 | `D11-saadettinBerber` | `main` | `launcher-cli`: `tool`/`config` komutları ve gerçek binary entegrasyon testleri | Tamamlandı |
+| 14 | `R4` | `main` | CLI + ortak katman refactor ve 4 zorunlu kontrol | Tamamlandı |
 
 Güncel durum, kabul koşulları ve birleştirme kuralları için [decision.md](decision.md) dosyasını esas al.

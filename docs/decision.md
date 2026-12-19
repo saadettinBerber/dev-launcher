@@ -4,7 +4,7 @@
 
 **Geliştirme dili** Rust
 
-**19 Aralık 2026** · Planlanan tüm işler (`D1-saadettinBerber`–`D8-saadettinBerber`, `R1`–`R3`) tamamlandı. v2 katmanlı kart tasarımı, düzenlenebilir katalog, özel Git depoları, özel kurulum komutu ve araç simgesi/görseli uygulandı.
+**19 Aralık 2026** · Planlanan tüm işler (`D1-saadettinBerber`–`D11-saadettinBerber`, `R1`–`R4`) tamamlandı. v2 masaüstü uygulaması, düzenlenebilir katalog, özel Git depoları, özel kurulum komutu, araç simgesi/görseli ve ajan/terminal CLI katmanı (`dev-launcher-cli`) uygulandı.
 
 ## Kaynaklar
 
@@ -26,7 +26,9 @@
 - **Kurulum ve güncelleme modeli:** GitHub Releases yerine kaynaktan kurulum (`git clone` / `git fetch` + `checkout`) ve yerel `installed.json` ile uzak commit `SHA` karşılaştırması kullanılır. Mevcut `cargo_bin`, `knowledge_repo`, `script_tool` türlerine ek olarak 4. esnek tür `custom_command` (`install_command` + opsiyonel `working_dir`, `post_install`, `requires`, `binary`) eklenir. Uzak `SHA` sorgusu (`git ls-remote`) ve klon/güncelleme, her aracın düzenlenebilir `repo` URL'si ve `branch` değeri üzerinden çalışır. Derleme sonrası `target/` klasörü otomatik temizlenir (`cargo clean`).
 - **İşletim sistemine duyarlı dizinler:** Kaynak kodlar işletim sistemine göre varsayılan `sources/` dizininde (`macOS: ~/Library/Application Support/dev-launcher/sources`, `Linux: ~/.local/share/dev-launcher/sources`, `Windows: %LOCALAPPDATA%\dev-launcher\sources`) tutulur ve Ayarlar'dan değiştirilebilir; kullanıcının geliştirme klasörlerine dokunulmaz.
 - **Otomatik güncelleme:** Araç bazlı `auto_update` tercihi her bilgisayardaki yerel `settings.json` dosyasında saklanır.
-- **Workspace yapısı:** Derleme hızı ve paralel worktree çalışması için 4 crate: `launcher-platform`, `launcher-catalog`, `launcher-installer`, `launcher-app`.
+- **Workspace yapısı:** Derleme hızı, sıfır GUI bağımlılıklı CLI ve paralel worktree çalışması için 5 crate: `launcher-platform`, `launcher-catalog`, `launcher-installer`, `launcher-app` (GPUI), `launcher-cli` (`dev-launcher-cli`).
+- **Ajan ve terminal CLI katmanı (`crates/launcher-cli` / `dev-launcher-cli`):** `gpui-kit` bağımlılığı olmadan derlenen ayrı workspace crate'i (*Effective Rust* Item 25 & 26). Minimal `clap` (`derive`, `default-features = false`, `features = ["std", "derive", "help", "usage", "error-context"]`) kullanır. Tüm komutlar (`list`, `show`, `status`, `doctor`, `install`, `update`, `uninstall`, `tool add/edit/reset/remove`, `config get/set`) etkileşimsizdir; `--json` modunda `stdout`'a yalnızca şemalı JSON (`schema_version = 1`), canlı loglar `stderr`'e gider; deterministik çıkış kodları (`0` başarılı, `1` çalışma/git/kurulum hatası, `2` argüman/doğrulama, `3` eksik önkoşul, `4` araç bulunamadı) garanti edilir.
+- **Ortak koordinasyon katmanı (sıfır tekrar, sıfır gereksiz crate):** Ortam yükleme, dinamik önkoşul toplama, simge içe aktarma/temizlik ve katalog CRUD akışları `launcher-platform`, `launcher-catalog` ve `launcher-installer` (`LauncherWorkspace`) içine taşınır; hem `launcher-app` hem `launcher-cli` aynı tek doğruluk kaynağını kullanır.
 
 ## Geliştirme standartları
 
@@ -54,6 +56,9 @@
 | `D6-saadettinBerber` — `launcher-platform` & `launcher-catalog` (kullanıcı kataloğu ve genel Git URL) | `user_catalog.json`, `icons/` yolları, genel Git URL çözümleme/maskeleme, `custom_command`, `ToolIcon` ve gömülü+kullanıcı katalog birleştirme/validasyonu birim testlerle doğrulanır. | Tamamlandı |
 | `D7-saadettinBerber` — `launcher-installer` (multi-host git, canlı log, `custom_command`) | SSH/HTTPS non-interactive git sync (URL/dal değişimi ve force-push dahil), gerçek canlı log akışı, süreç grubu iptali, `custom_command` adaptörü, dinamik `requires` ve güvenli temizlik testlerle doğrulanır. | Tamamlandı |
 | `D8-saadettinBerber` — `launcher-app` (Ayarlar → Araçlar ve Katalog düzenleyici, özel simge/görsel) | Gömülü ve özel araçların tüm alanları Ayarlar'dan düzenlenir, yeni araç eklenir, özel araç silinir, gömülü araç varsayılana döner; PNG/JPEG/WebP/SVG görsel seçimi ve monogram fallback çalışır; dinamik önkoşullar taranır. | Tamamlandı |
+| `D9-saadettinBerber` — Ortak koordinasyon katmanı (`LauncherWorkspace` + ortak yardımcılar) | `LauncherPaths` override'ları, `missing_prerequisites`, simge ve katalog yardımcıları, `LauncherWorkspace` çekirdek crate'lere taşınır; `launcher-app` tekrardan arındırılıp aynı tek doğruluk kaynağını kullanır. | Tamamlandı |
+| `D10-saadettinBerber` — `launcher-cli` iskeleti, sorgu ve yaşam döngüsü komutları | Minimal `clap`, `src/lib.rs` (`CliEnv`) + ince `src/main.rs`, `--json` zarfı/çıkış kodları ve `list/show/status/doctor/install/update/uninstall` komutları mock birim testleriyle doğrulanır. | Tamamlandı |
+| `D11-saadettinBerber` — `launcher-cli` katalog/ayar komutları ve entegrasyon testleri | `tool add/edit/reset/remove` ve `config get/set` komutları çalışır; gerçek `dev-launcher-cli` ikilisiyle geçici dizin ve yerel bare git depolarında uçtan uca testler yeşil geçer. | Tamamlandı |
 
 ## Çalışma sırası
 
@@ -70,6 +75,10 @@
 | 8 | `D7-saadettinBerber` | `main` | `D6-saadettinBerber` doğrulandı |
 | 9 | `D8-saadettinBerber` | `main` | `D7-saadettinBerber` doğrulandı |
 | 10 | `R3` — Tam uygulama ve test refactor | `main` | `D8-saadettinBerber` doğrulandı |
+| 11 | `D9-saadettinBerber` | `main` | `R3` tamamlandı; CLI kararları onaylandı |
+| 12 | `D10-saadettinBerber` | `main` | `D9-saadettinBerber` doğrulandı |
+| 13 | `D11-saadettinBerber` | `main` | `D10-saadettinBerber` doğrulandı |
+| 14 | `R4` — CLI + ortak katman refactor ve doğrulama | `main` | `D11-saadettinBerber` doğrulandı |
 
 ## Birleştirme kuralları
 
