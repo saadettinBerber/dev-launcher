@@ -1,6 +1,6 @@
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, px,
+    Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, StatefulInteractiveElement, Styled, div, px,
 };
 
 use crate::app::LauncherApp;
@@ -12,9 +12,12 @@ pub fn render_log_drawer(
     entries: &[LogEntry],
     selected_tool: Option<&str>,
     is_building: bool,
+    log_height: f32,
+    is_expanded: bool,
     palette: &ThemePalette,
     cx: &mut Context<LauncherApp>,
 ) -> impl IntoElement {
+    let e_expand = cx.entity().clone();
     let e_copy = cx.entity().clone();
     let e_clear = cx.entity().clone();
     let e_close = cx.entity().clone();
@@ -24,9 +27,36 @@ pub fn render_log_drawer(
         None => "CANLI LOG".to_owned(),
     };
 
+    let resize_handle = div()
+        .id("log-resize-handle")
+        .w_full()
+        .h(px(7.0))
+        .cursor(CursorStyle::ResizeUpDown)
+        .bg(palette.surface_card)
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover({
+            let hover_bg = palette.surface_hover;
+            move |style| style.bg(hover_bg)
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, _, _| {
+                this.start_log_resize(event);
+            }),
+        )
+        .child(
+            div()
+                .w(px(40.0))
+                .h(px(2.0))
+                .rounded(px(1.0))
+                .bg(palette.border_subtle),
+        );
+
     let header = div()
         .w_full()
-        .h(px(42.0))
+        .h(px(40.0))
         .px(px(18.0))
         .bg(palette.surface_card)
         .border_b_1()
@@ -61,6 +91,21 @@ pub fn render_log_drawer(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
+                .child(action_button_sized(
+                    "log-expand",
+                    if is_expanded {
+                        "Küçült"
+                    } else {
+                        "Genişlet"
+                    },
+                    ButtonKind::Inset,
+                    None,
+                    28.0,
+                    palette,
+                    move |_, cx| {
+                        e_expand.update(cx, |this, cx| this.toggle_log_expanded(cx));
+                    },
+                ))
                 .child(action_button_sized(
                     "log-copy",
                     "Kopyala",
@@ -99,7 +144,7 @@ pub fn render_log_drawer(
     let mut body = div()
         .id("log-scroll-body")
         .w_full()
-        .h(px(210.0))
+        .h(px(log_height))
         .overflow_y_scroll()
         .bg(palette.surface_log_inner)
         .px(px(18.0))
@@ -156,6 +201,7 @@ pub fn render_log_drawer(
             .bg(palette.surface_card)
             .flex()
             .flex_col()
+            .child(resize_handle)
             .child(header)
             .child(body),
     )

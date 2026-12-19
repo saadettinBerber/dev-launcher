@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    WindowAppearance, actions,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowAppearance, actions,
     component::input::{InputEvent, InputState},
     div,
 };
@@ -39,6 +39,14 @@ actions!(launcher_app, [DismissTopOverlay, FocusSearch, QuitApp]);
 const CORE_PREREQUISITES: &[&str] = &["git", "cargo", "node", "dsh"];
 const LOG_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const MAX_LOG_ENTRIES: usize = 500;
+pub const LOG_HEIGHT_DEFAULT: f32 = 220.0;
+pub const LOG_HEIGHT_EXPANDED: f32 = 440.0;
+pub const LOG_HEIGHT_MIN: f32 = 120.0;
+pub const LOG_HEIGHT_MAX: f32 = 540.0;
+
+pub fn clamp_log_height(height: f32) -> f32 {
+    height.clamp(LOG_HEIGHT_MIN, LOG_HEIGHT_MAX)
+}
 
 pub fn bind_global_keys(cx: &mut App) {
     cx.bind_keys([
@@ -62,6 +70,8 @@ pub struct LauncherApp {
     active_screen: ActiveScreen,
     settings_section: SettingsSection,
     log_open: bool,
+    log_height: f32,
+    resizing_log: Option<(f32, f32)>,
     selected_log_tool: Option<String>,
     logs: Vec<LogEntry>,
     checking: bool,
@@ -123,6 +133,8 @@ impl LauncherApp {
             active_screen: ActiveScreen::Tools,
             settings_section: SettingsSection::Appearance,
             log_open: false,
+            log_height: LOG_HEIGHT_DEFAULT,
+            resizing_log: None,
             selected_log_tool: None,
             logs: Vec::new(),
             checking: false,
@@ -222,7 +234,44 @@ impl LauncherApp {
 
     pub fn toggle_log_drawer(&mut self, cx: &mut Context<Self>) {
         self.log_open = !self.log_open;
+        if !self.log_open {
+            self.resizing_log = None;
+        }
         cx.notify();
+    }
+
+    pub fn is_log_expanded(&self) -> bool {
+        self.log_height >= LOG_HEIGHT_EXPANDED - 20.0
+    }
+
+    pub fn toggle_log_expanded(&mut self, cx: &mut Context<Self>) {
+        self.log_height = if self.is_log_expanded() {
+            LOG_HEIGHT_DEFAULT
+        } else {
+            LOG_HEIGHT_EXPANDED
+        };
+        cx.notify();
+    }
+
+    pub fn start_log_resize(&mut self, event: &MouseDownEvent) {
+        let start_y: f32 = event.position.y.into();
+        self.resizing_log = Some((start_y, self.log_height));
+    }
+
+    pub fn update_log_resize(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((start_y, start_height)) = self.resizing_log else {
+            return;
+        };
+        let current_y: f32 = event.position.y.into();
+        let next = clamp_log_height(start_height + (start_y - current_y));
+        if (next - self.log_height).abs() >= 1.0 {
+            self.log_height = next;
+            cx.notify();
+        }
+    }
+
+    pub fn end_log_resize(&mut self, _: &MouseUpEvent) {
+        self.resizing_log = None;
     }
 
     pub fn open_log_for_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
@@ -701,6 +750,8 @@ impl Render for LauncherApp {
                 &self.logs,
                 self.selected_log_tool.as_deref(),
                 selected_building,
+                self.log_height,
+                self.is_log_expanded(),
                 &palette,
                 cx,
             ));
@@ -716,6 +767,15 @@ impl Render for LauncherApp {
             .flex_col()
             .on_action(cx.listener(Self::handle_escape))
             .on_action(cx.listener(Self::handle_focus_search))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.update_log_resize(event, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, _, _| {
+                    this.end_log_resize(event);
+                }),
+            )
             .child(header)
             .child(body)
             .child(render_status_bar(
@@ -777,4 +837,16 @@ fn current_clock_label() -> String {
     let hours = (secs / 3600) % 24;
     let minutes = (secs / 60) % 60;
     format!("{hours:02}:{minutes:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOG_HEIGHT_MAX, LOG_HEIGHT_MIN, clamp_log_height};
+
+    #[test]
+    fn clamps_log_drawer_height_within_bounds() {
+        assert_eq!(clamp_log_height(40.0), LOG_HEIGHT_MIN);
+        assert_eq!(clamp_log_height(280.0), 280.0);
+        assert_eq!(clamp_log_height(900.0), LOG_HEIGHT_MAX);
+    }
 }

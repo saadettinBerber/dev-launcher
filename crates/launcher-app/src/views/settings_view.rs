@@ -79,6 +79,14 @@ pub fn render_settings_view(
         );
     }
 
+    let section_body = match active_section {
+        SettingsSection::Appearance => render_appearance_section(app, palette, cx),
+        SettingsSection::Sources => render_sources_section(app, palette, cx),
+        SettingsSection::AutoUpdate => render_auto_update_section(app, palette, cx),
+        SettingsSection::Prerequisites => render_prerequisites_section(app, palette, cx),
+        SettingsSection::About => render_about_section(app, palette),
+    };
+
     let content = div()
         .id("settings-scroll-body")
         .flex_1()
@@ -89,23 +97,7 @@ pub fn render_settings_view(
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(settings_card(
-            palette,
-            render_appearance_section(app, palette, cx),
-        ))
-        .child(settings_card(
-            palette,
-            render_sources_section(app, palette, cx),
-        ))
-        .child(settings_card(
-            palette,
-            render_auto_update_section(app, palette, cx),
-        ))
-        .child(settings_card(
-            palette,
-            render_prerequisites_section(app, palette, cx),
-        ))
-        .child(settings_card(palette, render_about_section(app, palette)));
+        .child(settings_card(palette, section_body));
 
     div()
         .w_full()
