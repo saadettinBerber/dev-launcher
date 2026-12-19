@@ -369,3 +369,21 @@ fn fails_fast_when_required_prerequisite_is_missing() {
     assert!(!paths.tool_source_dir("dsh-bridge").exists());
     assert!(runner.recorded_commands().is_empty());
 }
+
+#[test]
+fn cancellation_stops_install_before_cloning() {
+    let temp = TempDir::new("cancelled");
+    let paths = test_paths(&temp.0);
+    let runner = HybridRunner::new();
+    let installer = Installer::new(&paths, &runner, &AllAvailable);
+    let catalog = Catalog::bundled().expect("bundled catalog");
+    let spec = catalog.find("kb").expect("kb exists");
+    let mut state = InstalledState::default();
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+
+    let err = installer
+        .install_tool_cancellable(spec, &mut state, &cancel, Some(true), &mut |_| {})
+        .expect_err("should cancel");
+    assert!(matches!(err, InstallError::Cancelled { tool_id } if tool_id == "kb"));
+    assert!(state.get("kb").is_none());
+}

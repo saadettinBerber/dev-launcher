@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use launcher_catalog::{InstalledRecord, InstalledState, ToolKind, ToolSpec};
 use launcher_platform::{LauncherPaths, check_prerequisites, sync_directory_link};
 
 use crate::error::InstallError;
-use crate::git::sync_repository;
-use crate::runner::{CommandRunner, CommandSpec, run_checked};
+use crate::git::sync_repository_cancellable;
+use crate::runner::{CommandRunner, CommandSpec, run_checked_cancellable};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallResult {
@@ -69,8 +70,27 @@ impl<'a> Installer<'a> {
         state: &mut InstalledState,
         on_log: &mut dyn FnMut(&str),
     ) -> Result<InstallResult, InstallError> {
+        let never_cancel = AtomicBool::new(false);
+        self.install_tool_cancellable(spec, state, &never_cancel, None, on_log)
+    }
+
+    pub fn install_tool_cancellable(
+        &self,
+        spec: &ToolSpec,
+        state: &mut InstalledState,
+        cancel: &AtomicBool,
+        clean_target_override: Option<bool>,
+        on_log: &mut dyn FnMut(&str),
+    ) -> Result<InstallResult, InstallError> {
         let repo_url = spec.github_https_url();
-        self.install_tool_from_url(spec, &repo_url, state, on_log)
+        self.install_tool_from_url_cancellable(
+            spec,
+            &repo_url,
+            state,
+            cancel,
+            clean_target_override,
+            on_log,
+        )
     }
 
     pub fn install_tool_from_url(
@@ -80,16 +100,38 @@ impl<'a> Installer<'a> {
         state: &mut InstalledState,
         on_log: &mut dyn FnMut(&str),
     ) -> Result<InstallResult, InstallError> {
+        let never_cancel = AtomicBool::new(false);
+        self.install_tool_from_url_cancellable(spec, repo_url, state, &never_cancel, None, on_log)
+    }
+
+    pub fn install_tool_from_url_cancellable(
+        &self,
+        spec: &ToolSpec,
+        repo_url: &str,
+        state: &mut InstalledState,
+        cancel: &AtomicBool,
+        clean_target_override: Option<bool>,
+        on_log: &mut dyn FnMut(&str),
+    ) -> Result<InstallResult, InstallError> {
         self.ensure_prerequisites(spec)?;
 
         let source_dir = self.paths.tool_source_dir(spec.id());
-        let commit_sha =
-            sync_repository(repo_url, spec.branch(), &source_dir, self.runner, on_log)?;
+        let commit_sha = sync_repository_cancellable(
+            repo_url,
+            spec.branch(),
+            &source_dir,
+            self.runner,
+            cancel,
+            spec.id(),
+            on_log,
+        )?;
 
         let install_path = match spec.kind() {
-            ToolKind::CargoBin => self.install_cargo_bin(spec, &source_dir, on_log)?,
+            ToolKind::CargoBin => {
+                self.install_cargo_bin(spec, &source_dir, cancel, clean_target_override, on_log)?
+            }
             ToolKind::KnowledgeRepo => self.install_knowledge_repo(spec, &source_dir, on_log)?,
-            ToolKind::ScriptTool => self.install_script_tool(spec, &source_dir, on_log)?,
+            ToolKind::ScriptTool => self.install_script_tool(spec, &source_dir, cancel, on_log)?,
         };
 
         let timestamp = SystemTime::now()
@@ -135,6 +177,8 @@ impl<'a> Installer<'a> {
         &self,
         spec: &ToolSpec,
         source_dir: &Path,
+        cancel: &AtomicBool,
+        clean_target_override: Option<bool>,
         on_log: &mut dyn FnMut(&str),
     ) -> Result<Option<PathBuf>, InstallError> {
         let crate_dir = match spec.crate_path() {
@@ -150,18 +194,19 @@ impl<'a> Installer<'a> {
         let install_cmd = CommandSpec::new("cargo")
             .args(["install", "--path", &crate_path_str, "--locked", "--force"])
             .cwd(source_dir);
-        run_checked(self.runner, &install_cmd, on_log)?;
+        run_checked_cancellable(self.runner, &install_cmd, cancel, spec.id(), on_log)?;
 
         if let Some((program, rest)) = spec.post_install().split_first() {
             on_log(&format!("Running post-install for {}", spec.id()));
             let post_cmd = CommandSpec::new(program).args(rest).cwd(source_dir);
-            run_checked(self.runner, &post_cmd, on_log)?;
+            run_checked_cancellable(self.runner, &post_cmd, cancel, spec.id(), on_log)?;
         }
 
-        if spec.clean_target() {
+        let should_clean = clean_target_override.unwrap_or_else(|| spec.clean_target());
+        if should_clean {
             on_log(&format!("Cleaning build artifacts for {}", spec.id()));
             let clean_cmd = CommandSpec::new("cargo").arg("clean").cwd(source_dir);
-            run_checked(self.runner, &clean_cmd, on_log)?;
+            run_checked_cancellable(self.runner, &clean_cmd, cancel, spec.id(), on_log)?;
         }
 
         let binary_name = spec.binary().unwrap_or(spec.id());
@@ -201,6 +246,7 @@ impl<'a> Installer<'a> {
         &self,
         spec: &ToolSpec,
         source_dir: &Path,
+        cancel: &AtomicBool,
         on_log: &mut dyn FnMut(&str),
     ) -> Result<Option<PathBuf>, InstallError> {
         let mjs_script = source_dir.join("scripts").join("reinstall.mjs");
@@ -211,13 +257,13 @@ impl<'a> Installer<'a> {
             let cmd = CommandSpec::new("node")
                 .args(["scripts/reinstall.mjs"])
                 .cwd(source_dir);
-            run_checked(self.runner, &cmd, on_log)?;
+            run_checked_cancellable(self.runner, &cmd, cancel, spec.id(), on_log)?;
         } else if cfg!(unix) && sh_script.is_file() {
             on_log(&format!("Running scripts/reinstall.sh for {}", spec.id()));
             let cmd = CommandSpec::new("sh")
                 .args(["scripts/reinstall.sh"])
                 .cwd(source_dir);
-            run_checked(self.runner, &cmd, on_log)?;
+            run_checked_cancellable(self.runner, &cmd, cancel, spec.id(), on_log)?;
         } else {
             on_log(&format!(
                 "No reinstall script found for {}; repository synced",

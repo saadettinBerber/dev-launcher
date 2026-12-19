@@ -21,6 +21,8 @@ pub enum InstallError {
     MissingLinkSource(PathBuf),
     #[error("invalid commit SHA returned from git for {repo_url}: '{raw}'")]
     InvalidCommitSha { repo_url: String, raw: String },
+    #[error("installation cancelled for tool '{tool_id}'")]
+    Cancelled { tool_id: String },
     #[error("filesystem error at {path}: {source}")]
     Io {
         path: PathBuf,

@@ -10,4 +10,6 @@ pub(crate) mod test_support;
 pub use error::PlatformError;
 pub use fs_link::{ensure_dir, sync_directory_link};
 pub use paths::{LauncherPaths, SystemBaseDirs, TargetOs};
-pub use prereq::{PrerequisiteStatus, check_prerequisites, find_executable_in_dirs};
+pub use prereq::{
+    PrerequisiteStatus, check_prerequisites, find_executable_in_dirs, parse_version_token,
+};
