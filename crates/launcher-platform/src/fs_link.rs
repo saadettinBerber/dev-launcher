@@ -82,36 +82,12 @@ fn remove_symlink(link_path: &Path) -> Result<(), PlatformError> {
 mod tests {
     use super::sync_directory_link;
     use crate::error::PlatformError;
+    use crate::test_support::TempDir;
     use std::fs;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock should be after epoch")
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "dev-launcher-link-{label}-{}-{unique}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).expect("should create temp dir");
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn creates_updates_and_preserves_directory_symlink() {
-        let root = TempDir::new("cycle");
+        let root = TempDir::new("link-cycle");
         let target_one = root.0.join("repo-v1");
         let target_two = root.0.join("repo-v2");
         let link = root.0.join("links").join("coding-principles");

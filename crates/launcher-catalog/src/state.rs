@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CatalogError;
+
+static TMP_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledRecord {
@@ -131,12 +134,18 @@ fn save_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), CatalogE
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("state.json");
-    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
+    let seq = TMP_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
 
     fs::write(&tmp_path, payload).map_err(|source| CatalogError::Io {
         path: tmp_path.clone(),
         source,
     })?;
+
+    #[cfg(windows)]
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
 
     if let Err(source) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
@@ -154,7 +163,10 @@ mod tests {
     use super::{InstalledRecord, InstalledState, LauncherSettings};
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     struct TempDir(PathBuf);
 
@@ -164,8 +176,9 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .expect("clock should be after epoch")
                 .as_nanos();
+            let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
-                "dev-launcher-state-{label}-{}-{unique}",
+                "dev-launcher-state-{label}-{}-{seq}-{unique}",
                 std::process::id()
             ));
             fs::create_dir_all(&path).expect("should create temp dir");

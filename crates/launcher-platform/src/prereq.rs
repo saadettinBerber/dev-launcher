@@ -92,36 +92,12 @@ fn default_search_dirs() -> Vec<PathBuf> {
 mod tests {
     use super::find_executable_in_dirs;
     use crate::paths::TargetOs;
+    use crate::test_support::TempDir;
     use std::fs;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock should be after epoch")
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "dev-launcher-prereq-{label}-{}-{unique}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).expect("should create temp dir");
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn finds_unix_executable_in_search_dirs() {
-        let dir = TempDir::new("unix");
+        let dir = TempDir::new("prereq-unix");
         let binary = dir.0.join("git");
         fs::write(&binary, b"stub").expect("should write stub");
 

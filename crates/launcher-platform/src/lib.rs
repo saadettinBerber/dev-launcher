@@ -4,6 +4,8 @@ pub mod error;
 pub mod fs_link;
 pub mod paths;
 pub mod prereq;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 pub use error::PlatformError;
 pub use fs_link::{ensure_dir, sync_directory_link};

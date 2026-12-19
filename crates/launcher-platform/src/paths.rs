@@ -61,6 +61,7 @@ impl LauncherPaths {
     pub fn for_os(os: TargetOs, base: &SystemBaseDirs, sources_override: Option<PathBuf>) -> Self {
         let config_dir = base.config.join(APP_DIR_NAME);
         let sources_dir = sources_override
+            .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| base.data_local.join(APP_DIR_NAME).join(SOURCES_DIR_NAME));
         let installed_file = config_dir.join(INSTALLED_FILE_NAME);
         let settings_file = config_dir.join(SETTINGS_FILE_NAME);
@@ -211,6 +212,17 @@ mod tests {
         assert_eq!(
             paths.tool_source_dir("law-of-demeter"),
             Path::new("/opt/custom-sources/law-of-demeter")
+        );
+    }
+
+    #[test]
+    fn ignores_empty_sources_dir_override() {
+        let base = sample_base("/Users/dev");
+        let paths = LauncherPaths::for_os(TargetOs::MacOs, &base, Some(PathBuf::new()));
+
+        assert_eq!(
+            paths.sources_dir(),
+            Path::new("/Users/dev/data/dev-launcher/sources")
         );
     }
 }
