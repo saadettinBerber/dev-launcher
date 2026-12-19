@@ -1,8 +1,12 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::error::InstallError;
+
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSpec {
@@ -91,14 +95,30 @@ pub trait CommandRunner {
         spec: &CommandSpec,
         on_log: &mut dyn FnMut(&str),
     ) -> Result<CommandOutput, InstallError>;
+
+    fn run_cancellable(
+        &self,
+        spec: &CommandSpec,
+        cancel: &AtomicBool,
+        tool_id: &str,
+        on_log: &mut dyn FnMut(&str),
+    ) -> Result<CommandOutput, InstallError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(InstallError::Cancelled {
+                tool_id: tool_id.to_owned(),
+            });
+        }
+        self.run(spec, on_log)
+    }
 }
 
 pub struct SystemCommandRunner;
 
-impl CommandRunner for SystemCommandRunner {
-    fn run(
-        &self,
+impl SystemCommandRunner {
+    fn execute(
         spec: &CommandSpec,
+        cancel: Option<&AtomicBool>,
+        tool_id: &str,
         on_log: &mut dyn FnMut(&str),
     ) -> Result<CommandOutput, InstallError> {
         let mut command = Command::new(spec.program());
@@ -117,6 +137,17 @@ impl CommandRunner for SystemCommandRunner {
             details: err.to_string(),
         })?;
 
+        let stdout_pipe = child.stdout.take();
+        let stdout_thread = std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            if let Some(pipe) = stdout_pipe {
+                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                    lines.push(line);
+                }
+            }
+            lines
+        });
+
         let stderr_pipe = child.stderr.take();
         let stderr_thread = std::thread::spawn(move || {
             let mut lines = Vec::new();
@@ -128,20 +159,34 @@ impl CommandRunner for SystemCommandRunner {
             lines
         });
 
-        let mut stdout_lines = Vec::new();
-        if let Some(pipe) = child.stdout.take() {
-            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                on_log(&line);
-                stdout_lines.push(line);
+        let status = loop {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(InstallError::Cancelled {
+                    tool_id: tool_id.to_owned(),
+                });
             }
+
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => std::thread::sleep(CANCEL_POLL_INTERVAL),
+                Err(err) => {
+                    return Err(InstallError::CommandFailed {
+                        program: spec.program().to_owned(),
+                        exit_code: None,
+                        details: err.to_string(),
+                    });
+                }
+            }
+        };
+
+        let stdout_lines = stdout_thread.join().unwrap_or_default();
+        for line in &stdout_lines {
+            on_log(line);
         }
-
-        let status = child.wait().map_err(|err| InstallError::CommandFailed {
-            program: spec.program().to_owned(),
-            exit_code: None,
-            details: err.to_string(),
-        })?;
-
         let stderr_lines = stderr_thread.join().unwrap_or_default();
         for line in &stderr_lines {
             on_log(line);
@@ -156,12 +201,34 @@ impl CommandRunner for SystemCommandRunner {
     }
 }
 
-pub(crate) fn run_checked(
+impl CommandRunner for SystemCommandRunner {
+    fn run(
+        &self,
+        spec: &CommandSpec,
+        on_log: &mut dyn FnMut(&str),
+    ) -> Result<CommandOutput, InstallError> {
+        Self::execute(spec, None, "", on_log)
+    }
+
+    fn run_cancellable(
+        &self,
+        spec: &CommandSpec,
+        cancel: &AtomicBool,
+        tool_id: &str,
+        on_log: &mut dyn FnMut(&str),
+    ) -> Result<CommandOutput, InstallError> {
+        Self::execute(spec, Some(cancel), tool_id, on_log)
+    }
+}
+
+pub(crate) fn run_checked_cancellable(
     runner: &dyn CommandRunner,
     spec: &CommandSpec,
+    cancel: &AtomicBool,
+    tool_id: &str,
     on_log: &mut dyn FnMut(&str),
 ) -> Result<CommandOutput, InstallError> {
-    let output = runner.run(spec, on_log)?;
+    let output = runner.run_cancellable(spec, cancel, tool_id, on_log)?;
     if !output.success {
         return Err(InstallError::CommandFailed {
             program: spec.program().to_owned(),

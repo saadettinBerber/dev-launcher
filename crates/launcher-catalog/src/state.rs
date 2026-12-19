@@ -10,6 +10,38 @@ use crate::error::CatalogError;
 
 static TMP_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+pub const DEFAULT_ACCENT: &str = "blue";
+pub const DEFAULT_CHECK_INTERVAL_MINUTES: u32 = 30;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    System,
+    #[default]
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewMode {
+    #[default]
+    Grid,
+    Table,
+}
+
+fn default_accent() -> String {
+    DEFAULT_ACCENT.to_owned()
+}
+
+fn default_check_interval_minutes() -> u32 {
+    DEFAULT_CHECK_INTERVAL_MINUTES
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledRecord {
     commit_sha: String,
@@ -71,11 +103,35 @@ impl InstalledState {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LauncherSettings {
     sources_dir_override: Option<PathBuf>,
     #[serde(default)]
     auto_update: BTreeMap<String, bool>,
+    #[serde(default)]
+    theme: ThemePreference,
+    #[serde(default)]
+    view_mode: ViewMode,
+    #[serde(default = "default_accent")]
+    accent: String,
+    #[serde(default = "default_check_interval_minutes")]
+    check_interval_minutes: u32,
+    #[serde(default = "default_true")]
+    clean_target_after_build: bool,
+}
+
+impl Default for LauncherSettings {
+    fn default() -> Self {
+        Self {
+            sources_dir_override: None,
+            auto_update: BTreeMap::new(),
+            theme: ThemePreference::default(),
+            view_mode: ViewMode::default(),
+            accent: default_accent(),
+            check_interval_minutes: default_check_interval_minutes(),
+            clean_target_after_build: default_true(),
+        }
+    }
 }
 
 impl LauncherSettings {
@@ -101,6 +157,46 @@ impl LauncherSettings {
 
     pub fn set_sources_dir_override(&mut self, dir: Option<PathBuf>) {
         self.sources_dir_override = dir;
+    }
+
+    pub fn theme(&self) -> ThemePreference {
+        self.theme
+    }
+
+    pub fn set_theme(&mut self, theme: ThemePreference) {
+        self.theme = theme;
+    }
+
+    pub fn view_mode(&self) -> ViewMode {
+        self.view_mode
+    }
+
+    pub fn set_view_mode(&mut self, view_mode: ViewMode) {
+        self.view_mode = view_mode;
+    }
+
+    pub fn accent(&self) -> &str {
+        &self.accent
+    }
+
+    pub fn set_accent(&mut self, accent: impl Into<String>) {
+        self.accent = accent.into();
+    }
+
+    pub fn check_interval_minutes(&self) -> u32 {
+        self.check_interval_minutes
+    }
+
+    pub fn set_check_interval_minutes(&mut self, minutes: u32) {
+        self.check_interval_minutes = minutes;
+    }
+
+    pub fn clean_target_after_build(&self) -> bool {
+        self.clean_target_after_build
+    }
+
+    pub fn set_clean_target_after_build(&mut self, enabled: bool) {
+        self.clean_target_after_build = enabled;
     }
 }
 
@@ -160,7 +256,10 @@ fn save_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), CatalogE
 
 #[cfg(test)]
 mod tests {
-    use super::{InstalledRecord, InstalledState, LauncherSettings};
+    use super::{
+        DEFAULT_ACCENT, DEFAULT_CHECK_INTERVAL_MINUTES, InstalledRecord, InstalledState,
+        LauncherSettings, ThemePreference, ViewMode,
+    };
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -233,10 +332,23 @@ mod tests {
         let mut settings = LauncherSettings::load_or_default(&path).expect("defaults cleanly");
         assert!(!settings.is_auto_update("kb"));
         assert!(settings.sources_dir_override().is_none());
+        assert_eq!(settings.theme(), ThemePreference::Dark);
+        assert_eq!(settings.view_mode(), ViewMode::Grid);
+        assert_eq!(settings.accent(), DEFAULT_ACCENT);
+        assert_eq!(
+            settings.check_interval_minutes(),
+            DEFAULT_CHECK_INTERVAL_MINUTES
+        );
+        assert!(settings.clean_target_after_build());
 
         settings.set_auto_update("kb", true);
         settings.set_auto_update("dsh-bridge", false);
         settings.set_sources_dir_override(Some(PathBuf::from("/opt/sources")));
+        settings.set_theme(ThemePreference::Light);
+        settings.set_view_mode(ViewMode::Table);
+        settings.set_accent("emerald");
+        settings.set_check_interval_minutes(60);
+        settings.set_clean_target_after_build(false);
         settings.save(&path).expect("save should succeed");
 
         let loaded = LauncherSettings::load_or_default(&path).expect("load should succeed");
@@ -247,5 +359,32 @@ mod tests {
             loaded.sources_dir_override(),
             Some(PathBuf::from("/opt/sources").as_path())
         );
+        assert_eq!(loaded.theme(), ThemePreference::Light);
+        assert_eq!(loaded.view_mode(), ViewMode::Table);
+        assert_eq!(loaded.accent(), "emerald");
+        assert_eq!(loaded.check_interval_minutes(), 60);
+        assert!(!loaded.clean_target_after_build());
+    }
+
+    #[test]
+    fn legacy_settings_json_deserializes_with_ui_defaults() {
+        let dir = TempDir::new("legacy-settings");
+        let path = dir.0.join("settings.json");
+        fs::write(
+            &path,
+            r#"{"sources_dir_override":null,"auto_update":{"kb":true}}"#,
+        )
+        .expect("write legacy json");
+
+        let loaded = LauncherSettings::load_or_default(&path).expect("legacy json loads");
+        assert!(loaded.is_auto_update("kb"));
+        assert_eq!(loaded.theme(), ThemePreference::Dark);
+        assert_eq!(loaded.view_mode(), ViewMode::Grid);
+        assert_eq!(loaded.accent(), DEFAULT_ACCENT);
+        assert_eq!(
+            loaded.check_interval_minutes(),
+            DEFAULT_CHECK_INTERVAL_MINUTES
+        );
+        assert!(loaded.clean_target_after_build());
     }
 }

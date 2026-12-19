@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::paths::TargetOs;
 
@@ -8,6 +9,7 @@ const WINDOWS_EXTENSIONS: &[&str] = &["exe", "cmd", "bat"];
 pub struct PrerequisiteStatus {
     name: String,
     resolved_path: Option<PathBuf>,
+    version: Option<String>,
 }
 
 impl PrerequisiteStatus {
@@ -22,6 +24,48 @@ impl PrerequisiteStatus {
     pub fn resolved_path(&self) -> Option<&Path> {
         self.resolved_path.as_deref()
     }
+
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+}
+
+pub fn parse_version_token(output: &str) -> Option<String> {
+    let first_line = output.lines().find(|line| !line.trim().is_empty())?;
+    for raw_token in first_line.split_whitespace() {
+        let token = raw_token.trim_matches(|ch: char| {
+            matches!(ch, ',' | ';' | '(' | ')' | '[' | ']' | ':' | '"' | '\'')
+        });
+        let stripped = token.strip_prefix('v').unwrap_or(token);
+        if is_version_like(stripped) {
+            return Some(stripped.to_owned());
+        }
+    }
+    None
+}
+
+fn is_version_like(token: &str) -> bool {
+    let mut parts = token.split('.');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let Some(second) = parts.next() else {
+        return false;
+    };
+    !first.is_empty()
+        && first.bytes().all(|b| b.is_ascii_digit())
+        && !second.is_empty()
+        && second.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn probe_version(path: &Path) -> Option<String> {
+    let output = Command::new(path).arg("--version").output().ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Some(version) = parse_version_token(&stdout) {
+        return Some(version);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    parse_version_token(&stderr)
 }
 
 pub fn find_executable_in_dirs(name: &str, dirs: &[PathBuf], os: TargetOs) -> Option<PathBuf> {
@@ -59,9 +103,14 @@ pub fn check_prerequisites(names: &[&str]) -> Vec<PrerequisiteStatus> {
 
     names
         .iter()
-        .map(|name| PrerequisiteStatus {
-            name: (*name).to_owned(),
-            resolved_path: find_executable_in_dirs(name, &search_dirs, os),
+        .map(|name| {
+            let resolved_path = find_executable_in_dirs(name, &search_dirs, os);
+            let version = resolved_path.as_deref().and_then(probe_version);
+            PrerequisiteStatus {
+                name: (*name).to_owned(),
+                resolved_path,
+                version,
+            }
         })
         .collect()
 }
@@ -90,7 +139,7 @@ fn default_search_dirs() -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::find_executable_in_dirs;
+    use super::{find_executable_in_dirs, parse_version_token};
     use crate::paths::TargetOs;
     use crate::test_support::TempDir;
     use std::fs;
@@ -125,5 +174,22 @@ mod tests {
             TargetOs::Linux,
         );
         assert_eq!(found, None);
+    }
+
+    #[test]
+    fn parses_common_cli_version_outputs() {
+        assert_eq!(
+            parse_version_token("git version 2.47.0"),
+            Some("2.47.0".to_owned())
+        );
+        assert_eq!(
+            parse_version_token("cargo 1.99.1 (5f94df478 2026-08-27)"),
+            Some("1.99.1".to_owned())
+        );
+        assert_eq!(
+            parse_version_token("v22.14.0\n"),
+            Some("22.14.0".to_owned())
+        );
+        assert_eq!(parse_version_token("no version here"), None);
     }
 }
