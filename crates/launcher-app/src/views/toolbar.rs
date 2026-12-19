@@ -31,11 +31,13 @@ pub fn render_global_header(
 
     let e_tools = cx.entity().clone();
     let e_settings = cx.entity().clone();
+    let e_guide = cx.entity().clone();
     let e_prereqs = cx.entity().clone();
     let e_log = cx.entity().clone();
 
     let tools_active = active_screen == ActiveScreen::Tools;
     let settings_active = active_screen == ActiveScreen::Settings;
+    let guide_active = active_screen == ActiveScreen::Guide;
 
     let tabs = div()
         .h_full()
@@ -55,9 +57,22 @@ pub fn render_global_header(
             settings_active,
             palette,
             move |window, cx| e_settings.update(cx, |this, cx| this.open_settings(window, cx)),
+        ))
+        .child(header_tab(
+            "nav-guide",
+            "Rehber",
+            guide_active,
+            palette,
+            move |_, cx| e_guide.update(cx, |this, cx| this.open_guide(cx)),
         ));
 
-    let search_box = div()
+    let active_search_input = if guide_active {
+        app.guide_search_input()
+    } else {
+        app.search_input()
+    };
+    let guide_has_query = guide_active && !active_search_input.read(cx).value().trim().is_empty();
+    let mut search_bar = div()
         .flex_1()
         .max_w(px(420.0))
         .min_w(px(180.0))
@@ -66,7 +81,11 @@ pub fn render_global_header(
         .rounded(px(4.0))
         .bg(palette.surface_inset)
         .border_1()
-        .border_color(palette.border_subtle)
+        .border_color(if guide_has_query {
+            palette.accent_fill
+        } else {
+            palette.border_subtle
+        })
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -74,15 +93,44 @@ pub fn render_global_header(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(app.search_input()).appearance(false)),
-        )
-        .child(
-            div()
-                .text_size(px(10.0))
-                .text_color(palette.text_secondary)
-                .whitespace_nowrap()
-                .child("Cmd+K"),
+                .child(Input::new(active_search_input).appearance(false)),
         );
+
+    if guide_has_query {
+        let e_clear = cx.entity().clone();
+        search_bar = search_bar.child(
+            div()
+                .id("guide-header-clear-search")
+                .cursor_pointer()
+                .px(px(8.0))
+                .h(px(20.0))
+                .rounded(px(3.0))
+                .bg(palette.surface_card)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .flex()
+                .items_center()
+                .text_size(px(10.5))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(palette.text_secondary)
+                .hover({
+                    let hover_bg = palette.surface_hover;
+                    move |style| style.bg(hover_bg)
+                })
+                .on_click(move |_, window, cx| {
+                    e_clear.update(cx, |this, cx| this.clear_guide_search(window, cx));
+                })
+                .child("Sil"),
+        );
+    }
+
+    let search_box = search_bar.child(
+        div()
+            .text_size(px(10.0))
+            .text_color(palette.text_secondary)
+            .whitespace_nowrap()
+            .child("Cmd+K"),
+    );
 
     let prereq_button = div()
         .id("header-prereqs")

@@ -152,6 +152,7 @@ impl ToolFilter {
 pub enum ActiveScreen {
     Tools,
     Settings,
+    Guide,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

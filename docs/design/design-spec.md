@@ -12,6 +12,8 @@
 | [03-canli-log-ve-hata.png](previews/03-canli-log-ve-hata.png) | Çerçeveli Tablo üzerinde hata satırı ve altta ayrık Canlı Log çekmecesi. |
 | [04-ayarlar-renk-yonetimi.png](previews/04-ayarlar-renk-yonetimi.png) | Ayarlar ekranı — aralıklı bölüm kartları, tek yerden **Görünüm ve Vurgu Rengi** seçimi, `sources/` dizini, otomatik güncelleme ve önkoşullar. |
 | [05-tasarim-sistemi.png](previews/05-tasarim-sistemi.png) | Derinlik katmanları (`tuval / kart / iç`), 6 vurgu paleti, tipografi, bileşen durumları, araç amblemleri ve uygulama ikonu konsepti. |
+| [08-rehber-koyu.png](previews/08-rehber-koyu.png) | Rehber ve SSS ekranı — Koyu tema, sol kategori şeridi, araç türleri özet kartı ve açılır/kapanır soru-cevap akordeonu. |
+| [09-rehber-acik.png](previews/09-rehber-acik.png) | Rehber ve SSS ekranı — Açık tema ve aktif `git` araması (`3 / 12 SONUÇ`). |
 
 ## 1. Kullanıcı görevi ve kapsam
 
@@ -58,12 +60,13 @@ Renkler tek kaynakta tanımlıdır; `D5` (`launcher-app`) bileşenlerinde ham he
 
 ## 4. Ekran yapısı ve okuma sırası
 
-1. **Üst genel çubuk (`54 px`, `yuzey/kart`):** Sol — `dev-launcher` amblemi + `Araçlar` / `Ayarlar` sekmeleri · Orta — `Araç ara…` (`Cmd+K`) · Sağ — `Önkoşullar 3/4` durum düğmesi ve `Canlı Log` aç/kapa düğmesi.
+1. **Üst genel çubuk (`54 px`, `yuzey/kart`):** Sol — `dev-launcher` amblemi + `Araçlar` / `Ayarlar` / `Rehber` sekmeleri · Orta — `Araç ara…` (Rehber ekranında `Soru veya kavram ara…`, `Cmd+K`) · Sağ — `Önkoşullar 3/4` durum düğmesi ve `Canlı Log` aç/kapa düğmesi.
 2. **Alt araç çubuğu (`yuzey/tuval` üzerinde):** Sol — filtre şeridi (`Tümü 7`, `Yüklü 5`, `Eksik 2`, `Güncelleme Var 1`, aktif olanda 2 px vurgu alt çizgisi) · Sağ — `Kontrol Et`, `Tümünü Güncelle`, `Izgara | Tablo` seçici.
 3. **Aralıklı 2 sütunlu kart ızgarası (`01`):** Her kartta (`544×186 px`) `52×52` tür renkli monogram amblem (`KB`, `NP`, `CS`, `LD`, `CP`, `SC`, `DB`), başlık + tek satır açıklama, sağ üstte durum rozeti + `···` menüsü, sağda `Mevcut/Yeni · SHA`, altta `Oto güncel` anahtarı ve geniş eylem düğmesi (`230×34 px`).
 4. **Çerçeveli Tablo görünümü (`02`):** Tüm 7 satır tek yükseltilmiş kart (`yuzey/kart`) içinde 1 px yatay ayırıcılarla ve aynı dikey eksenlerde hizalanır; altında gereksiz özet kutusu yoktur.
 5. **Canlı Log çekmecesi (`03`):** Çerçeveli tablonun altında ayrı yükseltilmiş kart olarak açılır (`#08090C` iç log alanı, `Kopyala`, `Temizle`, `Kapat`).
 6. **Ayarlar ekranı (`04`):** Üstte `Ayarlar` sekmesi aktif; sağda `16 px` aralıklı 4 kart (*Görünüm ve Vurgu Rengi*, *Kaynak Dizini (`sources/`)*, *Otomatik Güncelleme*, *Sistem Önkoşulları*).
+7. **Rehber ve SSS ekranı (`08`–`09`):** Üstte `Rehber` sekmesi aktif; solda kategori listesi ve kısayol ipuçları (`Cmd+K`, `Esc`), sağda başlık kartı, araç türleri özet kartı (`CB`, `KR`, `ST`, `CC`) ve açılır/kapanır soru-cevap akordeonu.
 
 ## 5. Etkileşim, klavye ve durum geçişleri
 

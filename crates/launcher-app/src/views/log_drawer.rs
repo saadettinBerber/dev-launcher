@@ -218,6 +218,15 @@ pub fn render_status_bar(
         "SON KONTROL {last_check}  ·  {} YÜKLÜ  ·  {} GÜNCELLEME  ·  {} İŞLEMDE  ·  {} EKSİK  ·  {} HATA",
         counts.installed, counts.updates, counts.building, counts.missing, counts.errors
     );
+    render_status_bar_with_summary(summary, log_open, palette, cx)
+}
+
+pub fn render_status_bar_with_summary(
+    summary: String,
+    log_open: bool,
+    palette: &ThemePalette,
+    cx: &mut Context<LauncherApp>,
+) -> impl IntoElement {
     let arrow = if log_open { "▾" } else { "▴" };
 
     div()

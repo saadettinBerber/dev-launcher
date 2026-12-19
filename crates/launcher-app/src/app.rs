@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +29,10 @@ use launcher_self_update::{
 };
 
 use crate::editor::ToolEditorState;
+use crate::guide::{
+    GUIDE_ENTRIES, GuideCategory, count_guide_category, default_expanded_ids,
+    filtered_guide_entries,
+};
 use crate::state::{
     ActiveScreen, BUILD_SHA, BUILD_VERSION, LogEntry, LogLevel, SELF_UPDATE_TOOL_ID,
     SelfUpdateUiState, SettingsSection, ToolBadgeKind, ToolFilter, ToolRuntime, classify_log_line,
@@ -38,7 +42,8 @@ use crate::theme::{
     AccentPreset, ThemePalette, apply_to_gpui_theme, format_hex_color, parse_hex_color,
 };
 use crate::views::{
-    log_drawer::{render_log_drawer, render_status_bar},
+    guide_view::render_guide_view,
+    log_drawer::{render_log_drawer, render_status_bar, render_status_bar_with_summary},
     settings_view::render_settings_view,
     toolbar::{render_global_header, render_tools_subbar},
     tools_grid::render_tools_grid,
@@ -76,6 +81,8 @@ pub struct LauncherApp {
     active_filter: ToolFilter,
     active_screen: ActiveScreen,
     settings_section: SettingsSection,
+    guide_category: GuideCategory,
+    guide_expanded: BTreeSet<&'static str>,
     log_open: bool,
     log_height: f32,
     resizing_log: Option<(f32, f32)>,
@@ -87,6 +94,7 @@ pub struct LauncherApp {
     self_update_stage: Option<String>,
     cancel_flags: BTreeMap<String, Arc<AtomicBool>>,
     search_input: Entity<InputState>,
+    guide_search_input: Entity<InputState>,
     hex_input: Entity<InputState>,
     sources_input: Entity<InputState>,
     discovery_dir_input: Entity<InputState>,
@@ -95,6 +103,7 @@ pub struct LauncherApp {
     editor: ToolEditorState,
     editor_loaded: bool,
     _search_subscription: Subscription,
+    _guide_search_subscription: Subscription,
     _name_subscription: Subscription,
     _id_subscription: Subscription,
     _timer_task: Option<Task<()>>,
@@ -119,6 +128,14 @@ impl LauncherApp {
                 cx.notify();
             }
         });
+        let guide_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Soru veya kavram ara…"));
+        let guide_search_subscription =
+            cx.subscribe(&guide_search_input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
         let initial_hex = AccentPreset::from_key(workspace.settings().accent())
             .map(|preset| format_hex_color(preset.fill_hex()))
             .unwrap_or_else(|| workspace.settings().accent().to_owned());
@@ -181,6 +198,8 @@ impl LauncherApp {
             active_filter: ToolFilter::All,
             active_screen: ActiveScreen::Tools,
             settings_section: SettingsSection::Appearance,
+            guide_category: GuideCategory::All,
+            guide_expanded: default_expanded_ids().into_iter().collect(),
             log_open: false,
             log_height: LOG_HEIGHT_DEFAULT,
             resizing_log: None,
@@ -192,6 +211,7 @@ impl LauncherApp {
             self_update_stage: None,
             cancel_flags: BTreeMap::new(),
             search_input,
+            guide_search_input,
             hex_input,
             sources_input,
             discovery_dir_input,
@@ -200,6 +220,7 @@ impl LauncherApp {
             editor,
             editor_loaded: false,
             _search_subscription: search_subscription,
+            _guide_search_subscription: guide_search_subscription,
             _name_subscription: name_subscription,
             _id_subscription: id_subscription,
             _timer_task: None,
@@ -424,6 +445,60 @@ impl LauncherApp {
 
     pub fn search_input(&self) -> &Entity<InputState> {
         &self.search_input
+    }
+
+    pub fn guide_search_input(&self) -> &Entity<InputState> {
+        &self.guide_search_input
+    }
+
+    pub fn guide_category(&self) -> GuideCategory {
+        self.guide_category
+    }
+
+    pub fn is_guide_entry_expanded(&self, id: &str) -> bool {
+        self.guide_expanded.contains(id)
+    }
+
+    pub fn open_guide(&mut self, cx: &mut Context<Self>) {
+        self.editor.confirming_delete = false;
+        self.active_screen = ActiveScreen::Guide;
+        cx.notify();
+    }
+
+    pub fn set_guide_category(&mut self, category: GuideCategory, cx: &mut Context<Self>) {
+        self.guide_category = category;
+        cx.notify();
+    }
+
+    pub fn toggle_guide_entry(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if !self.guide_expanded.remove(id) {
+            self.guide_expanded.insert(id);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_all_guide_entries(&mut self, cx: &mut Context<Self>) {
+        let query = self.guide_search_input.read(cx).value().to_string();
+        let visible = filtered_guide_entries(self.guide_category, &query);
+        let all_open = visible
+            .iter()
+            .all(|entry| self.guide_expanded.contains(entry.id));
+        if all_open {
+            for entry in visible {
+                self.guide_expanded.remove(entry.id);
+            }
+        } else {
+            for entry in visible {
+                self.guide_expanded.insert(entry.id);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn clear_guide_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.guide_search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
     }
 
     pub fn hex_input(&self) -> &Entity<InputState> {
@@ -1643,13 +1718,22 @@ impl LauncherApp {
         }
     }
 
-    fn handle_escape(&mut self, _: &DismissTopOverlay, _: &mut Window, cx: &mut Context<Self>) {
+    fn handle_escape(
+        &mut self,
+        _: &DismissTopOverlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.confirming_delete {
             self.editor.confirming_delete = false;
             cx.notify();
         } else if self.log_open {
             self.log_open = false;
             cx.notify();
+        } else if self.active_screen == ActiveScreen::Guide
+            && !self.guide_search_input.read(cx).value().trim().is_empty()
+        {
+            self.clear_guide_search(window, cx);
         } else if self.active_screen == ActiveScreen::Settings {
             self.close_settings(cx);
         }
@@ -1661,8 +1745,12 @@ impl LauncherApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.search_input
-            .update(cx, |input, cx| input.focus(window, cx));
+        let target = if self.active_screen == ActiveScreen::Guide {
+            &self.guide_search_input
+        } else {
+            &self.search_input
+        };
+        target.update(cx, |input, cx| input.focus(window, cx));
     }
 }
 
@@ -1682,6 +1770,10 @@ impl Render for LauncherApp {
         match self.active_screen {
             ActiveScreen::Settings => {
                 body = body.child(render_settings_view(self, &palette, cx));
+            }
+            ActiveScreen::Guide => {
+                let query = self.guide_search_input.read(cx).value().to_string();
+                body = body.child(render_guide_view(self, &query, &palette, cx));
             }
             ActiveScreen::Tools => {
                 let query = self.search_input.read(cx).value().to_string();
@@ -1754,6 +1846,28 @@ impl Render for LauncherApp {
             ));
         }
 
+        let status_bar = if self.active_screen == ActiveScreen::Guide {
+            let query = self.guide_search_input.read(cx).value().to_string();
+            let trimmed = query.trim();
+            let summary = if trimmed.is_empty() {
+                format!(
+                    "{} BAŞLIK  ·  {} KATEGORİ  ·  ÇEVRİMDIŞI REHBER  ·  v{BUILD_VERSION}",
+                    GUIDE_ENTRIES.len(),
+                    GuideCategory::ALL.len(),
+                )
+            } else {
+                let matches = count_guide_category(GuideCategory::All, trimmed);
+                format!(
+                    "{matches} / {} EŞLEŞME  ·  FİLTRE: \"{trimmed}\"  ·  ESC: ARAMAYI TEMİZLE",
+                    GUIDE_ENTRIES.len()
+                )
+            };
+            render_status_bar_with_summary(summary, self.log_open, &palette, cx).into_any_element()
+        } else {
+            render_status_bar(&self.last_check_label, counts, self.log_open, &palette, cx)
+                .into_any_element()
+        };
+
         div()
             .id("launcher-root")
             .w_full()
@@ -1775,13 +1889,7 @@ impl Render for LauncherApp {
             )
             .child(header)
             .child(body)
-            .child(render_status_bar(
-                &self.last_check_label,
-                counts,
-                self.log_open,
-                &palette,
-                cx,
-            ))
+            .child(status_bar)
     }
 }
 

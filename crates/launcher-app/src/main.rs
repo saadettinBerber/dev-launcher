@@ -2,6 +2,7 @@
 
 mod app;
 mod editor;
+mod guide;
 mod state;
 mod theme;
 mod views;
