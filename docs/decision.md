@@ -4,7 +4,7 @@
 
 **Geliştirme dili** Rust
 
-**19 Aralık 2026** · Mimari ve kapsam kararları onaylandı. İlk uygulama işleri bekliyor.
+**19 Aralık 2026** · `D1-saadettinBerber` tamamlandı. D2 ve D3 paralel geliştirme için hazır.
 
 ## Kaynaklar
 
@@ -32,6 +32,7 @@
 |---|---|
 | Geliştirme modeli | Test güdümlü (Red -> Green -> Refactor); çekirdek crate'ler UI'dan bağımsız birim/entegrasyon testleriyle doğrulanır. |
 | Çalışma düzeni | Bağımsız crate'ler paralel worktree'lerde geliştirilir (`D2-saadettinBerber` ve `D3-saadettinBerber` paralel). |
+| Dal ve worktree adları | Açık, konuya özel adlar kullanılır (`feat/platform-paths`, `feat/catalog-state` vb.); dal ve worktree adlarında kullanıcı adı (`saadettinBerber`) yer almaz. İş kimlikleri (`D<n>-saadettinBerber`) yalnızca karar ve plan belgelerinde kullanılır. |
 | Çatışma çözümü | Henüz belirlenmedi (varsayılan öneri: çatışmada dur ve bildir). |
 | Refactoring | Her ana faz/grup sonrasında planlı refactor noktası (`R1`, `R2`). |
 | Green denetimi | `cargo check --locked`, `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` |
@@ -43,7 +44,7 @@
 
 | İş | Kabul koşulu | Durum |
 |---|---|---|
-| `D1-saadettinBerber` — Workspace ve katalog iskeleti | `Cargo.toml` (Edition `2024`, `resolver = "3"`), 4 crate iskeleti ve 7 araçlı `catalog.toml` oluşturulur; 4 zorunlu kontrol yeşil geçer. | Bekliyor |
+| `D1-saadettinBerber` — Workspace ve katalog iskeleti | `Cargo.toml` (Edition `2024`, `resolver = "3"`), 4 crate iskeleti ve 7 araçlı `catalog.toml` oluşturulur; 4 zorunlu kontrol yeşil geçer. | Tamamlandı |
 | `D2-saadettinBerber` — `launcher-platform` (OS dizinleri ve önkoşullar) | macOS/Linux/Windows varsayılan `sources/`, `config/`, `bin/` ve `knowledge-bank/` yolları çözülür; `git`/`cargo`/`node`/`dsh` önkoşul kontrolü ve symlink işlemleri birim testlerle doğrulanır. | Bekliyor |
 | `D3-saadettinBerber` — `launcher-catalog` (manifest, durum ve SHA kontrolü) | `catalog.toml`, `installed.json` ve `settings.json` (araç bazlı `auto_update`) okunur/yazılır; yerel ve uzak commit `SHA` karşılaştırması birim testlerle doğrulanır. | Bekliyor |
 | `D4-saadettinBerber` — `launcher-installer` (kurulum, güncelleme ve temizlik) | `cargo_bin`, `knowledge_repo` ve `script_tool` adaptörleri çalışır; derleme sonrası `target/` otomatik temizlenir; geçici yerel git repolarıyla entegrasyon testleri geçer. | Bekliyor |
@@ -53,12 +54,12 @@
 
 | Sıra | İş | Worktree | Ön koşul |
 |---|---|---|---|
-| 1 | `D1-saadettinBerber` | `main` (veya `feat/D1-saadettinBerber`) | Karar kaydı onaylandı |
-| 2 | `D2-saadettinBerber` | `worktree/D2-saadettinBerber` | `D1-saadettinBerber` `main` üzerinde doğrulandı |
-| 2 | `D3-saadettinBerber` | `worktree/D3-saadettinBerber` | `D1-saadettinBerber` `main` üzerinde doğrulandı |
+| 1 | `D1-saadettinBerber` | `main` (`feat/workspace-skeleton`) | Karar kaydı onaylandı |
+| 2 | `D2-saadettinBerber` | `feat/platform-paths` | `D1-saadettinBerber` `main` üzerinde doğrulandı |
+| 2 | `D3-saadettinBerber` | `feat/catalog-state` | `D1-saadettinBerber` `main` üzerinde doğrulandı |
 | 3 | `R1` — `launcher-platform` ve `launcher-catalog` refactor | `main` | `D2-saadettinBerber` ve `D3-saadettinBerber` birleştirilip doğrulandı |
-| 4 | `D4-saadettinBerber` | `worktree/D4-saadettinBerber` | `R1` tamamlandı |
-| 5 | `D5-saadettinBerber` | `worktree/D5-saadettinBerber` | `D4-saadettinBerber` doğrulandı |
+| 4 | `D4-saadettinBerber` | `feat/installer-engine` | `R1` tamamlandı |
+| 5 | `D5-saadettinBerber` | `feat/gpui-desktop-app` | `D4-saadettinBerber` doğrulandı |
 | 6 | `R2` — Tam uygulama ve test refactor | `main` | `D5-saadettinBerber` doğrulandı |
 
 ## Birleştirme kuralları

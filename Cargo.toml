@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/launcher-platform",
+    "crates/launcher-catalog",
+    "crates/launcher-installer",
+    "crates/launcher-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+launcher-platform = { path = "crates/launcher-platform" }
+launcher-catalog = { path = "crates/launcher-catalog" }
+launcher-installer = { path = "crates/launcher-installer" }
+dirs = "6.0.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "0.8"
+thiserror = "2.0.21"
+gpui-kit = { version = "=0.11.0", default-features = false, features = ["component", "assets"] }
+
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 2

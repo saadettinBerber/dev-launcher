@@ -1,0 +1,10 @@
+[package]
+name = "launcher-installer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+launcher-catalog.workspace = true
+launcher-platform.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,61 @@
+[[tool]]
+id = "kb"
+name = "Knowledge Bank"
+repo = "saadettinBerber/knowledge-bank"
+branch = "main"
+kind = "cargo_bin"
+crate_path = "crates/cli"
+binary = "kb"
+clean_target = true
+
+[[tool]]
+id = "notion-page"
+name = "Notion Styles CLI"
+repo = "saadettinBerber/notion-styles-page"
+branch = "main"
+kind = "cargo_bin"
+binary = "notion-page"
+clean_target = true
+
+[[tool]]
+id = "clean-skillcraft"
+name = "Clean Skillcraft"
+repo = "saadettinBerber/clean-skillcraft"
+branch = "main"
+kind = "cargo_bin"
+binary = "clean-skillcraft"
+post_install = ["clean-skillcraft", "install"]
+clean_target = true
+
+[[tool]]
+id = "law-of-demeter"
+name = "Law of Demeter"
+repo = "saadettinBerber/law-of-demeter"
+branch = "main"
+kind = "cargo_bin"
+crate_path = "crates/cli"
+binary = "law-of-demeter"
+clean_target = true
+
+[[tool]]
+id = "coding-principles"
+name = "Coding Principles"
+repo = "saadettinBerber/coding-principles"
+branch = "main"
+kind = "knowledge_repo"
+link_subpath = "principles"
+
+[[tool]]
+id = "clean-software-concerns"
+name = "Clean Software Concerns"
+repo = "saadettinBerber/clean-software-concerns"
+branch = "main"
+kind = "knowledge_repo"
+
+[[tool]]
+id = "dsh-bridge"
+name = "DSH Bridge"
+repo = "saadettinBerber/dsh-bridge"
+branch = "main"
+kind = "script_tool"
+requires = ["node", "dsh"]
