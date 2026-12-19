@@ -396,7 +396,7 @@ fn render_sources_section(
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
                 .child(
-                    "Klonlanan araç repoları bu klasörde tutulur. Kendi geliştirme klasörlerinize dokunulmaz.",
+                    "Yönetilen araç repoları bu klasörde tutulur. Tanıtılan harici git depoları kendi dizinlerinde güvenli (fast-forward) güncellenir.",
                 ),
         )
         .child(

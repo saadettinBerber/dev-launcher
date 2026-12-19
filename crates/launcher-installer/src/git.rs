@@ -1,8 +1,8 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use launcher_catalog::redact_url_credentials;
+use launcher_catalog::{git_urls_match, redact_url_credentials};
 use launcher_platform::ensure_dir;
 
 use crate::error::InstallError;
@@ -166,6 +166,12 @@ pub struct RepoSyncSpec<'a> {
     pub dest_dir: &'a Path,
 }
 
+pub struct ExternalRepoSyncSpec<'a> {
+    pub repo_url: &'a str,
+    pub branch: &'a str,
+    pub external_path: &'a Path,
+}
+
 pub struct SyncContext<'a> {
     pub runner: &'a dyn CommandRunner,
     pub cancel: &'a AtomicBool,
@@ -186,6 +192,222 @@ pub fn sync_repository_guarded(
         ctx.tool_id,
         ctx.on_log,
     )
+}
+
+pub(crate) fn sync_external_repository_cancellable(
+    spec: &ExternalRepoSyncSpec<'_>,
+    ctx: &mut SyncContext<'_>,
+) -> Result<(PathBuf, String), InstallError> {
+    let repo_root = resolve_external_repo_root(spec.external_path, ctx)?;
+    verify_external_origin(&repo_root, spec.repo_url, ctx)?;
+    verify_external_branch_and_clean_tree(&repo_root, spec, ctx)?;
+    fetch_and_fast_forward_external(&repo_root, spec, ctx)?;
+    let sha = read_head_commit_sha(&repo_root, spec, ctx)?;
+    Ok((repo_root, sha))
+}
+
+fn resolve_external_repo_root(
+    external_path: &Path,
+    ctx: &SyncContext<'_>,
+) -> Result<PathBuf, InstallError> {
+    if !external_path.is_dir() {
+        return Err(external_blocked(
+            ctx.tool_id,
+            external_path,
+            "harici yol bir dizin değil",
+        ));
+    }
+
+    let toplevel_cmd = git_command(&["rev-parse", "--show-toplevel"], Some(external_path));
+    let toplevel_out =
+        ctx.runner
+            .run_cancellable(&toplevel_cmd, ctx.cancel, ctx.tool_id, &mut |_| {})?;
+    let toplevel = toplevel_out.stdout.trim();
+    if !toplevel_out.success || toplevel.is_empty() {
+        return Err(external_blocked(
+            ctx.tool_id,
+            external_path,
+            "dizin geçerli bir git deposu değil",
+        ));
+    }
+    Ok(PathBuf::from(toplevel))
+}
+
+fn verify_external_origin(
+    repo_root: &Path,
+    expected_repo_url: &str,
+    ctx: &SyncContext<'_>,
+) -> Result<(), InstallError> {
+    let origin_cmd = git_command(&["remote", "get-url", "origin"], Some(repo_root));
+    let origin_out =
+        ctx.runner
+            .run_cancellable(&origin_cmd, ctx.cancel, ctx.tool_id, &mut |_| {})?;
+    if !origin_out.success || origin_out.stdout.trim().is_empty() {
+        return Err(external_blocked(
+            ctx.tool_id,
+            repo_root,
+            "harici depoda 'origin' uzak deposu tanımlı değil",
+        ));
+    }
+    if !git_urls_match(origin_out.stdout.trim(), expected_repo_url) {
+        return Err(external_blocked(
+            ctx.tool_id,
+            repo_root,
+            "harici deponun 'origin' adresi araç tanımıyla eşleşmiyor",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_external_branch_and_clean_tree(
+    repo_root: &Path,
+    spec: &ExternalRepoSyncSpec<'_>,
+    ctx: &mut SyncContext<'_>,
+) -> Result<(), InstallError> {
+    let branch_cmd = git_command(&["symbolic-ref", "--short", "HEAD"], Some(repo_root));
+    let branch_out =
+        ctx.runner
+            .run_cancellable(&branch_cmd, ctx.cancel, ctx.tool_id, &mut |_| {})?;
+    if !branch_out.success {
+        return Err(external_blocked(
+            ctx.tool_id,
+            repo_root,
+            "harici depo detached HEAD durumunda; otomatik güncelleme durduruldu",
+        ));
+    }
+    let current_branch = branch_out.stdout.trim();
+    if current_branch != spec.branch {
+        return Err(external_blocked(
+            ctx.tool_id,
+            repo_root,
+            &format!(
+                "harici depo '{current_branch}' dalında; beklenen dal '{}'",
+                spec.branch
+            ),
+        ));
+    }
+
+    let status_cmd = git_command(
+        &["status", "--porcelain", "--untracked-files=no"],
+        Some(repo_root),
+    );
+    let status_out = run_git_checked(
+        ctx.runner,
+        &status_cmd,
+        ctx.cancel,
+        ctx.tool_id,
+        spec.repo_url,
+        spec.branch,
+        ctx.on_log,
+    )?;
+    if !status_out.stdout.trim().is_empty() {
+        return Err(external_blocked(
+            ctx.tool_id,
+            repo_root,
+            "harici depoda kaydedilmemiş değişiklikler var; güncelleme durduruldu",
+        ));
+    }
+    Ok(())
+}
+
+fn fetch_and_fast_forward_external(
+    repo_root: &Path,
+    spec: &ExternalRepoSyncSpec<'_>,
+    ctx: &mut SyncContext<'_>,
+) -> Result<(), InstallError> {
+    (ctx.on_log)(&format!(
+        "Fetching {} ({})",
+        repo_root.display(),
+        spec.branch
+    ));
+    let refspec = format!(
+        "+refs/heads/{}:refs/remotes/origin/{}",
+        spec.branch, spec.branch
+    );
+    let fetch_cmd = git_command(&["fetch", "origin", "--", &refspec], Some(repo_root));
+    run_git_checked(
+        ctx.runner,
+        &fetch_cmd,
+        ctx.cancel,
+        ctx.tool_id,
+        spec.repo_url,
+        spec.branch,
+        ctx.on_log,
+    )?;
+
+    let remote_ref = format!("refs/remotes/origin/{}", spec.branch);
+    (ctx.on_log)(&format!(
+        "Fast-forwarding {} to origin/{}",
+        repo_root.display(),
+        spec.branch
+    ));
+    let merge_cmd = git_command(&["merge", "--ff-only", &remote_ref], Some(repo_root));
+    let merge_out =
+        ctx.runner
+            .run_cancellable(&merge_cmd, ctx.cancel, ctx.tool_id, &mut |line| {
+                (ctx.on_log)(&redact_url_credentials(line));
+            })?;
+    if merge_out.success {
+        return Ok(());
+    }
+
+    let safe_details = redact_url_credentials(&merge_out.failure_details());
+    let lower = safe_details.to_ascii_lowercase();
+    if lower.contains("not possible to fast-forward")
+        || lower.contains("cannot fast-forward")
+        || lower.contains("would be overwritten by merge")
+    {
+        return Err(external_blocked(
+            ctx.tool_id,
+            repo_root,
+            "yerel commit veya çakışan dosya nedeniyle fast-forward yapılamadı",
+        ));
+    }
+    let safe_repo = redact_url_credentials(spec.repo_url);
+    let (_, hint) = classify_git_failure(spec.repo_url, spec.branch, &safe_details);
+    if let Some(ref hint_text) = hint {
+        (ctx.on_log)(&format!("İpucu: {hint_text}"));
+    }
+    Err(InstallError::GitFailed {
+        repo_url: safe_repo,
+        hint,
+        details: safe_details,
+    })
+}
+
+fn read_head_commit_sha(
+    repo_root: &Path,
+    spec: &ExternalRepoSyncSpec<'_>,
+    ctx: &mut SyncContext<'_>,
+) -> Result<String, InstallError> {
+    let safe_repo = redact_url_credentials(spec.repo_url);
+    let rev_parse = git_command(&["rev-parse", "HEAD"], Some(repo_root));
+    let rev_out = run_git_checked(
+        ctx.runner,
+        &rev_parse,
+        ctx.cancel,
+        ctx.tool_id,
+        spec.repo_url,
+        spec.branch,
+        ctx.on_log,
+    )?;
+    let raw_sha = rev_out.stdout.trim();
+    if is_valid_commit_sha(raw_sha) {
+        Ok(raw_sha.to_ascii_lowercase())
+    } else {
+        Err(InstallError::InvalidCommitSha {
+            repo_url: safe_repo,
+            raw: raw_sha.to_owned(),
+        })
+    }
+}
+
+fn external_blocked(tool_id: &str, path: &Path, reason: &str) -> InstallError {
+    InstallError::ExternalUpdateBlocked {
+        tool_id: tool_id.to_owned(),
+        path: path.to_path_buf(),
+        reason: reason.to_owned(),
+    }
 }
 
 pub(crate) fn sync_repository_cancellable(

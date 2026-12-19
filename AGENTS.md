@@ -40,7 +40,7 @@ Bu dosya, depo içindeki kalıcı mühendislik yaklaşımını, çalışma sın�
 
 - Bileşen kodlarına ham renk değeri gömme; tema ve vurgu renklerini tek tema katmanından oku.
 
-- Uygulama yalnızca kendi yönettiği kaynak, ayar ve bağlantı alanlarına yazar; kullanıcının geliştirme klasörlerine veya mevcut gerçek dosya/dizinlerine dokunmaz.
+- Uygulamanın kendi `sources/` dizini tam yönetimlidir (`--force`, `cargo clean`, kaldırma). Kullanıcının elle tanımladığı veya keşifle eklediği ve `origin` adresi araç tanımıyla eşleşen harici git dizinleri ise yalnızca **yıkıcı olmayan** biçimde yerinde güncellenebilir: çalışma ağacı temiz ve beklenen daldaysa `git fetch` + `git merge --ff-only`, ardından aracın kurulum adaptörü (`cargo clean` çalıştırmadan ve harici dizini asla silmeden).
 
 - Platform farklarını (yollar, önkoşullar, bağlantılar) dar platform sınırında izole et.
 

@@ -742,3 +742,290 @@ fn uninstall_tool_refuses_to_remove_knowledge_symlink_pointing_outside_sources()
     assert!(state.get("notes").is_none());
     assert!(logs.iter().any(|line| line.contains("Skipping removal")));
 }
+
+fn clone_external_repo(bare: &Path, root: &Path, name: &str) -> PathBuf {
+    let dest = root.join("external").join(name);
+    fs::create_dir_all(dest.parent().expect("parent")).expect("create external parent");
+    run_git(
+        root,
+        &[
+            "clone",
+            "--branch",
+            "main",
+            bare.to_str().expect("utf8 bare"),
+            dest.to_str().expect("utf8 dest"),
+        ],
+    );
+    dest
+}
+
+#[test]
+fn external_knowledge_subdir_fast_forwards_without_touching_managed_sources() {
+    let temp = TempDir::new("ext-kb-ff");
+    let (bare, seed, sha_v1) =
+        create_bare_repo_with_file(&temp.0, "principles", "principles/overview.md", "# v1\n");
+    let external_repo = clone_external_repo(&bare, &temp.0, "coding-principles");
+    let external_sub = external_repo.join("principles");
+    let sha_v2 = push_update_commit(&seed, "principles/overview.md", "# v2\n");
+
+    let paths = test_paths(&temp.0);
+    let installer = Installer::new(&paths, &SystemCommandRunner, &AllAvailable);
+    let repo_url = format!("file://{}", bare.display());
+    let spec = ToolSpec::from_draft(ToolSpecDraft {
+        id: "coding-principles".to_owned(),
+        name: "Coding Principles".to_owned(),
+        description: String::new(),
+        repo: repo_url.clone(),
+        branch: "main".to_owned(),
+        kind: ToolKind::KnowledgeRepo,
+        crate_path: None,
+        binary: None,
+        post_install: Vec::new(),
+        clean_target: false,
+        link_subpath: Some("principles".to_owned()),
+        requires: Vec::new(),
+        install_command: None,
+        working_dir: None,
+        icon: None,
+    })
+    .expect("valid spec");
+
+    assert_eq!(run_git(&external_repo, &["rev-parse", "HEAD"]), sha_v1);
+    let cancel = AtomicBool::new(false);
+    let mut logs = Vec::new();
+    let result = installer
+        .update_external_tool_from_url_cancellable(
+            &spec,
+            &repo_url,
+            &external_sub,
+            &cancel,
+            &mut |line| logs.push(line.to_owned()),
+        )
+        .expect("external fast-forward should succeed");
+
+    assert_eq!(result.commit_sha(), sha_v2);
+    assert_eq!(result.install_path(), Some(external_sub.as_path()));
+    assert_eq!(
+        fs::read_to_string(external_sub.join("overview.md")).expect("read updated file"),
+        "# v2\n"
+    );
+    assert!(!paths.tool_source_dir("coding-principles").exists());
+    assert!(!paths.installed_file().exists());
+}
+
+#[test]
+fn external_cargo_bin_and_custom_command_update_in_place_without_cargo_clean() {
+    let temp = TempDir::new("ext-cargo-custom");
+    let (bare, seed, _sha_v1) =
+        create_bare_repo_with_file(&temp.0, "mytool", "Cargo.toml", "[package]\nname=\"t\"\n");
+    let external_repo = clone_external_repo(&bare, &temp.0, "mytool");
+    let sha_v2 = push_update_commit(&seed, "README.md", "updated\n");
+
+    let paths = test_paths(&temp.0);
+    let runner = HybridRunner::new();
+    let installer = Installer::new(&paths, &runner, &AllAvailable);
+    let repo_url = format!("file://{}", bare.display());
+    let cargo_spec = ToolSpec::from_draft(ToolSpecDraft {
+        id: "mytool".to_owned(),
+        name: "My Tool".to_owned(),
+        description: String::new(),
+        repo: repo_url.clone(),
+        branch: "main".to_owned(),
+        kind: ToolKind::CargoBin,
+        crate_path: None,
+        binary: Some("mytool".to_owned()),
+        post_install: vec!["mytool-post".to_owned(), "--sync".to_owned()],
+        clean_target: true,
+        link_subpath: None,
+        requires: Vec::new(),
+        install_command: None,
+        working_dir: None,
+        icon: None,
+    })
+    .expect("valid cargo spec");
+
+    let cancel = AtomicBool::new(false);
+    let result = installer
+        .update_external_tool_from_url_cancellable(
+            &cargo_spec,
+            &repo_url,
+            &external_repo,
+            &cancel,
+            &mut |_| {},
+        )
+        .expect("external cargo_bin update should succeed");
+    assert_eq!(result.commit_sha(), sha_v2);
+
+    let recorded = runner.recorded_commands();
+    assert_eq!(recorded.len(), 2, "expected install + post_install only");
+    assert_eq!(recorded[0].0, "cargo");
+    assert!(recorded[0].1.iter().any(|arg| arg == "install"));
+    assert_eq!(recorded[1].0, "mytool-post");
+    assert!(
+        !recorded
+            .iter()
+            .any(|(prog, args)| prog == "cargo" && args.iter().any(|arg| arg == "clean")),
+        "external cargo_bin update must never run cargo clean"
+    );
+
+    let sha_v3 = push_update_commit(&seed, "README.md", "v3\n");
+    let custom_runner = HybridRunner::new();
+    let custom_installer = Installer::new(&paths, &custom_runner, &AllAvailable);
+    let custom_spec = ToolSpec::from_draft(ToolSpecDraft {
+        id: "mycustom".to_owned(),
+        name: "My Custom".to_owned(),
+        description: String::new(),
+        repo: repo_url.clone(),
+        branch: "main".to_owned(),
+        kind: ToolKind::CustomCommand,
+        crate_path: None,
+        binary: None,
+        post_install: Vec::new(),
+        clean_target: false,
+        link_subpath: None,
+        requires: Vec::new(),
+        install_command: Some("make install".to_owned()),
+        working_dir: None,
+        icon: None,
+    })
+    .expect("valid custom spec");
+
+    let custom_result = custom_installer
+        .update_external_tool_from_url_cancellable(
+            &custom_spec,
+            &repo_url,
+            &external_repo,
+            &cancel,
+            &mut |_| {},
+        )
+        .expect("external custom_command update should succeed");
+    assert_eq!(custom_result.commit_sha(), sha_v3);
+    assert_eq!(custom_runner.recorded_commands().len(), 1);
+}
+
+#[test]
+fn external_update_blocks_unsafe_repository_states_without_modifying_files() {
+    let temp = TempDir::new("ext-safety");
+    let (bare, seed, sha_v1) = create_bare_repo_with_file(&temp.0, "safe", "file.txt", "initial\n");
+    let (other_bare, _other_seed, _other_sha) =
+        create_bare_repo_with_file(&temp.0, "other", "file.txt", "other\n");
+    let paths = test_paths(&temp.0);
+    let installer = Installer::new(&paths, &SystemCommandRunner, &AllAvailable);
+    let repo_url = format!("file://{}", bare.display());
+    let spec = ToolSpec::from_draft(ToolSpecDraft {
+        id: "safe".to_owned(),
+        name: "Safe".to_owned(),
+        description: String::new(),
+        repo: repo_url.clone(),
+        branch: "main".to_owned(),
+        kind: ToolKind::KnowledgeRepo,
+        crate_path: None,
+        binary: None,
+        post_install: Vec::new(),
+        clean_target: false,
+        link_subpath: None,
+        requires: Vec::new(),
+        install_command: None,
+        working_dir: None,
+        icon: None,
+    })
+    .expect("valid spec");
+    let cancel = AtomicBool::new(false);
+
+    // 1. Non-git directory
+    let non_git = temp.0.join("non-git");
+    fs::create_dir_all(&non_git).expect("create non-git");
+    let err = installer
+        .update_external_tool_from_url_cancellable(&spec, &repo_url, &non_git, &cancel, &mut |_| {})
+        .expect_err("non-git dir must be blocked");
+    assert!(matches!(err, InstallError::ExternalUpdateBlocked { .. }));
+
+    // Push a remote update for the remaining cases
+    let _sha_v2 = push_update_commit(&seed, "file.txt", "remote-v2\n");
+
+    // 2. Dirty working tree
+    let dirty_repo = clone_external_repo(&bare, &temp.0, "dirty");
+    run_git(&dirty_repo, &["reset", "--hard", &sha_v1]);
+    fs::write(dirty_repo.join("file.txt"), "local-edit\n").expect("dirty file");
+    let err = installer
+        .update_external_tool_from_url_cancellable(
+            &spec,
+            &repo_url,
+            &dirty_repo,
+            &cancel,
+            &mut |_| {},
+        )
+        .expect_err("dirty repo must be blocked");
+    assert!(matches!(err, InstallError::ExternalUpdateBlocked { .. }));
+    assert_eq!(
+        fs::read_to_string(dirty_repo.join("file.txt")).expect("read preserved edit"),
+        "local-edit\n"
+    );
+
+    // 3. Wrong branch
+    let branch_repo = clone_external_repo(&bare, &temp.0, "branch");
+    run_git(&branch_repo, &["checkout", "-b", "feature/wip", &sha_v1]);
+    let err = installer
+        .update_external_tool_from_url_cancellable(
+            &spec,
+            &repo_url,
+            &branch_repo,
+            &cancel,
+            &mut |_| {},
+        )
+        .expect_err("wrong branch must be blocked");
+    assert!(matches!(err, InstallError::ExternalUpdateBlocked { .. }));
+    assert_eq!(
+        run_git(&branch_repo, &["symbolic-ref", "--short", "HEAD"]),
+        "feature/wip"
+    );
+
+    // 4. Detached HEAD
+    let detached_repo = clone_external_repo(&bare, &temp.0, "detached");
+    run_git(&detached_repo, &["checkout", "--detach", &sha_v1]);
+    let err = installer
+        .update_external_tool_from_url_cancellable(
+            &spec,
+            &repo_url,
+            &detached_repo,
+            &cancel,
+            &mut |_| {},
+        )
+        .expect_err("detached HEAD must be blocked");
+    assert!(matches!(err, InstallError::ExternalUpdateBlocked { .. }));
+
+    // 5. Diverged local commit (non-fast-forward)
+    let diverged_repo = clone_external_repo(&bare, &temp.0, "diverged");
+    run_git(&diverged_repo, &["reset", "--hard", &sha_v1]);
+    fs::write(diverged_repo.join("local.txt"), "local-commit\n").expect("write local file");
+    run_git(&diverged_repo, &["add", "."]);
+    run_git(
+        &diverged_repo,
+        &["commit", "--no-verify", "-m", "chore: local diverge"],
+    );
+    let local_head = run_git(&diverged_repo, &["rev-parse", "HEAD"]);
+    let err = installer
+        .update_external_tool_from_url_cancellable(
+            &spec,
+            &repo_url,
+            &diverged_repo,
+            &cancel,
+            &mut |_| {},
+        )
+        .expect_err("diverged repo must be blocked");
+    assert!(matches!(err, InstallError::ExternalUpdateBlocked { .. }));
+    assert_eq!(run_git(&diverged_repo, &["rev-parse", "HEAD"]), local_head);
+
+    // 6. Mismatched origin URL
+    let mismatched_repo = clone_external_repo(&other_bare, &temp.0, "mismatched");
+    let err = installer
+        .update_external_tool_from_url_cancellable(
+            &spec,
+            &repo_url,
+            &mismatched_repo,
+            &cancel,
+            &mut |_| {},
+        )
+        .expect_err("mismatched origin must be blocked");
+    assert!(matches!(err, InstallError::ExternalUpdateBlocked { .. }));
+}

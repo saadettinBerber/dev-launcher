@@ -10,7 +10,10 @@ use launcher_platform::{
 };
 
 use crate::error::InstallError;
-use crate::git::sync_repository_cancellable;
+use crate::git::{
+    ExternalRepoSyncSpec, SyncContext, sync_external_repository_cancellable,
+    sync_repository_cancellable,
+};
 use crate::runner::{CommandRunner, CommandSpec, run_checked_cancellable};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +152,67 @@ impl<'a> Installer<'a> {
             spec.id(),
             InstalledRecord::new(commit_sha.clone(), timestamp, install_path.clone()),
         );
+
+        Ok(InstallResult {
+            tool_id: spec.id().to_owned(),
+            commit_sha,
+            install_path,
+        })
+    }
+
+    pub fn update_external_tool_cancellable(
+        &self,
+        spec: &ToolSpec,
+        external_path: &Path,
+        cancel: &AtomicBool,
+        on_log: &mut dyn FnMut(&str),
+    ) -> Result<InstallResult, InstallError> {
+        let repo_url = spec.git_url();
+        self.update_external_tool_from_url_cancellable(
+            spec,
+            &repo_url,
+            external_path,
+            cancel,
+            on_log,
+        )
+    }
+
+    pub fn update_external_tool_from_url_cancellable(
+        &self,
+        spec: &ToolSpec,
+        repo_url: &str,
+        external_path: &Path,
+        cancel: &AtomicBool,
+        on_log: &mut dyn FnMut(&str),
+    ) -> Result<InstallResult, InstallError> {
+        self.ensure_prerequisites(spec)?;
+
+        let sync_spec = ExternalRepoSyncSpec {
+            repo_url,
+            branch: spec.branch(),
+            external_path,
+        };
+        let mut sync_ctx = SyncContext {
+            runner: self.runner,
+            cancel,
+            tool_id: spec.id(),
+            on_log,
+        };
+        let (repo_root, commit_sha) =
+            sync_external_repository_cancellable(&sync_spec, &mut sync_ctx)?;
+
+        let install_path = match spec.kind() {
+            ToolKind::CargoBin => {
+                self.install_cargo_bin(spec, &repo_root, cancel, Some(false), sync_ctx.on_log)?
+            }
+            ToolKind::KnowledgeRepo => Some(external_path.to_path_buf()),
+            ToolKind::ScriptTool => {
+                self.install_script_tool(spec, &repo_root, cancel, sync_ctx.on_log)?
+            }
+            ToolKind::CustomCommand => {
+                self.install_custom_command(spec, &repo_root, cancel, sync_ctx.on_log)?
+            }
+        };
 
         Ok(InstallResult {
             tool_id: spec.id().to_owned(),

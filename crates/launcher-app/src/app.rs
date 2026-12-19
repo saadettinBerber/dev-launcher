@@ -14,9 +14,9 @@ use gpui_kit::{
     div,
 };
 use launcher_catalog::{
-    Catalog, GitLocalCommitLookup, GitLsRemoteLookup, LauncherSettings, ThemePreference, ToolIcon,
-    ToolKind, ToolOrigin, ToolSpec, ToolStatus, ViewMode,
-    evaluate_tool_status_with_external_and_local, slugify_tool_id, validate_icon_source,
+    Catalog, ExternalSource, ExternalVersionState, GitLocalCommitLookup, GitLsRemoteLookup,
+    LauncherSettings, ThemePreference, ToolIcon, ToolKind, ToolOrigin, ToolSpec, ToolStatus,
+    ViewMode, evaluate_tool_status_with_external_and_local, slugify_tool_id, validate_icon_source,
 };
 use launcher_installer::{
     InstallError, Installer, LauncherWorkspace, SystemCommandRunner, SystemPrerequisiteChecker,
@@ -735,7 +735,7 @@ impl LauncherApp {
         );
         self.editor.notice = Some("Kaydedildi.".to_owned());
         self.rescan_prerequisites(cx);
-        if outcome.repo_or_branch_changed {
+        if outcome.repo_or_branch_changed || local_path_changed {
             self.check_all_tools(cx);
         }
         self.push_log(&saved_id, LogLevel::Success, "Araç tanımı kaydedildi.");
@@ -1093,6 +1093,7 @@ impl LauncherApp {
                         "Otomatik keşif devre dışı bırakıldı."
                     },
                 );
+                self.check_all_tools(cx);
             }
             Err(err) => {
                 let message = err.to_string();
@@ -1156,6 +1157,7 @@ impl LauncherApp {
                         LogLevel::Info,
                         &format!("Tarama klasörü eklendi: {display}"),
                     );
+                    self.check_all_tools(cx);
                 }
             }
             Err(err) => {
@@ -1179,6 +1181,7 @@ impl LauncherApp {
                         LogLevel::Info,
                         &format!("Tarama klasörü kaldırıldı: {display}"),
                     );
+                    self.check_all_tools(cx);
                 }
             }
             Err(err) => {
@@ -1243,8 +1246,14 @@ impl LauncherApp {
                     if !is_managed && !matches!(status, ToolStatus::External { .. }) {
                         continue;
                     }
-                    let is_update =
-                        is_managed && matches!(status, ToolStatus::UpdateAvailable { .. });
+                    let is_update = matches!(
+                        status,
+                        ToolStatus::UpdateAvailable { .. }
+                            | ToolStatus::External {
+                                version: ExternalVersionState::UpdateAvailable { .. },
+                                ..
+                            }
+                    );
                     if let Some(rt) = this.runtimes.get_mut(&id)
                         && !rt.building
                     {
@@ -1266,7 +1275,7 @@ impl LauncherApp {
                     "Uzak commit SHA kontrolü tamamlandı.",
                 );
                 for target in auto_targets {
-                    this.start_install_tool(&target, cx);
+                    this.start_update_tool(&target, cx);
                 }
                 cx.notify();
             });
@@ -1286,7 +1295,7 @@ impl LauncherApp {
             .map(|spec| spec.id().to_owned())
             .collect();
         for tool_id in targets {
-            self.start_install_tool(&tool_id, cx);
+            self.start_update_tool(&tool_id, cx);
         }
     }
 
@@ -1299,9 +1308,167 @@ impl LauncherApp {
             ToolBadgeKind::MissingPrereq => self.rescan_prerequisites(cx),
             _ => {
                 let id = spec.id().to_owned();
-                self.start_install_tool(&id, cx);
+                self.start_update_tool(&id, cx);
             }
         }
+    }
+
+    pub fn take_over_external_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
+        self.start_install_tool(tool_id, cx);
+    }
+
+    fn start_update_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
+        if let Some((path, source)) = self.runtime_for(tool_id).external_git_target() {
+            let external_path = path.to_path_buf();
+            self.start_update_external_tool(tool_id, external_path, source, cx);
+        } else {
+            self.start_install_tool(tool_id, cx);
+        }
+    }
+
+    fn start_update_external_tool(
+        &mut self,
+        tool_id: &str,
+        external_path: PathBuf,
+        external_source: ExternalSource,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(spec) = self.workspace.catalog().find(tool_id).cloned() else {
+            return;
+        };
+        if self.runtime_for(tool_id).building {
+            return;
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_flags.insert(tool_id.to_owned(), cancel.clone());
+        if let Some(rt) = self.runtimes.get_mut(tool_id) {
+            rt.building = true;
+            rt.last_error = None;
+            rt.stage_line = Some("Harici depo kontrol ediliyor…".to_owned());
+        }
+        self.selected_log_tool = Some(tool_id.to_owned());
+        self.push_log(
+            tool_id,
+            LogLevel::Info,
+            &format!(
+                "Harici dizinde güncelleme başlatıldı: {}",
+                external_path.display()
+            ),
+        );
+        cx.notify();
+
+        let paths = self.workspace.paths().clone();
+        let ext_for_worker = external_path.clone();
+        let (log_tx, log_rx) = mpsc::channel::<String>();
+        let tid = tool_id.to_owned();
+
+        let work = cx.background_spawn(async move {
+            let installer =
+                Installer::new(&paths, &SystemCommandRunner, &SystemPrerequisiteChecker);
+            installer.update_external_tool_cancellable(
+                &spec,
+                &ext_for_worker,
+                &cancel,
+                &mut |line| {
+                    log_tx.send(line.to_owned()).ok();
+                },
+            )
+        });
+
+        self.spawn_tool_log_poller(tid.clone(), log_rx, cx);
+
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let result = work.await;
+            weak.update(cx, |this, cx| {
+                this.cancel_flags.remove(&tid);
+                if let Some(rt) = this.runtimes.get_mut(&tid) {
+                    rt.building = false;
+                    rt.stage_line = None;
+                }
+
+                match result {
+                    Ok(done) => {
+                        if let Some(rt) = this.runtimes.get_mut(&tid) {
+                            rt.status = ToolStatus::External {
+                                path: external_path,
+                                source: external_source,
+                                version: ExternalVersionState::UpToDate {
+                                    local_sha: done.commit_sha().to_owned(),
+                                },
+                            };
+                            rt.last_error = None;
+                        }
+                        this.push_log(
+                            &tid,
+                            LogLevel::Success,
+                            &format!(
+                                "Harici dizinde güncellendi ({})",
+                                short_sha(done.commit_sha())
+                            ),
+                        );
+                    }
+                    Err(InstallError::Cancelled { .. }) => {
+                        this.push_log(
+                            &tid,
+                            LogLevel::Warn,
+                            "İşlem kullanıcı tarafından iptal edildi.",
+                        );
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        if let Some(rt) = this.runtimes.get_mut(&tid) {
+                            rt.last_error = Some(msg.clone());
+                        }
+                        this.push_log(&tid, LogLevel::Error, &msg);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn spawn_tool_log_poller(
+        &self,
+        tid_logs: String,
+        log_rx: mpsc::Receiver<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let weak_logs = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor().timer(LOG_POLL_INTERVAL).await;
+                let mut batch = Vec::new();
+                while let Ok(line) = log_rx.try_recv() {
+                    batch.push(line);
+                }
+                if !batch.is_empty() {
+                    weak_logs
+                        .update(cx, |this, cx| {
+                            for line in batch {
+                                let level = classify_log_line(&line);
+                                if let Some(rt) = this.runtimes.get_mut(&tid_logs)
+                                    && rt.building
+                                {
+                                    rt.stage_line = Some(line.clone());
+                                }
+                                this.push_log(&tid_logs, level, &line);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                } else if weak_logs
+                    .update(cx, |this, _| !this.runtime_for(&tid_logs).building)
+                    .unwrap_or(true)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn cancel_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
@@ -1346,7 +1513,7 @@ impl LauncherApp {
                 &cancel,
                 clean_override,
                 &mut |line| {
-                    let _ = log_tx.send(line.to_owned());
+                    log_tx.send(line.to_owned()).ok();
                 },
             );
             (res, installed_copy)
@@ -1362,18 +1529,20 @@ impl LauncherApp {
                     batch.push(line);
                 }
                 if !batch.is_empty() {
-                    let _ = weak_logs.update(cx, |this, cx| {
-                        for line in batch {
-                            let level = classify_log_line(&line);
-                            if let Some(rt) = this.runtimes.get_mut(&tid_logs)
-                                && rt.building
-                            {
-                                rt.stage_line = Some(line.clone());
+                    weak_logs
+                        .update(cx, |this, cx| {
+                            for line in batch {
+                                let level = classify_log_line(&line);
+                                if let Some(rt) = this.runtimes.get_mut(&tid_logs)
+                                    && rt.building
+                                {
+                                    rt.stage_line = Some(line.clone());
+                                }
+                                this.push_log(&tid_logs, level, &line);
                             }
-                            this.push_log(&tid_logs, level, &line);
-                        }
-                        cx.notify();
-                    });
+                            cx.notify();
+                        })
+                        .ok();
                 } else if weak_logs
                     .update(cx, |this, _| !this.runtime_for(&tid_logs).building)
                     .unwrap_or(true)

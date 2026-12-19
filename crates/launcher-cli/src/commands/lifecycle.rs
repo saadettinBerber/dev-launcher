@@ -1,6 +1,9 @@
 use std::sync::atomic::AtomicBool;
 
-use launcher_catalog::{CatalogError, ToolStatus, evaluate_tool_status, short_sha};
+use launcher_catalog::{
+    CatalogError, ExternalVersionState, GitLocalCommitLookup, ToolStatus,
+    evaluate_tool_status_with_external_and_local, short_sha,
+};
 use launcher_installer::{InstallError, Installer, LauncherWorkspace};
 use serde::Serialize;
 
@@ -102,50 +105,96 @@ pub(crate) fn run_update(
         .cloned()
         .ok_or_else(|| CatalogError::ToolNotFound(tool_id.to_owned()))?;
 
-    if let Some(external) = workspace.detect_external_tool(&spec) {
-        let dto = InstallOutcomeDto {
-            id: spec.id().to_owned(),
-            status: "external_skipped",
-            commit_sha: String::new(),
-            install_path: Some(external.path.display().to_string()),
-        };
-        if json {
-            write_json_success(env.stdout, "update", &dto).map_err(io_err)?;
-        } else {
-            writeln!(
-                env.stdout,
-                "Skipping {}: externally managed ({})",
-                dto.id,
-                external.path.display()
-            )
-            .map_err(io_err)?;
-        }
-        return Ok(());
-    }
-
-    let status = evaluate_tool_status(&spec, workspace.installed(), env.lookup);
+    let external = workspace.detect_external_tool(&spec);
+    let status = evaluate_tool_status_with_external_and_local(
+        &spec,
+        workspace.installed(),
+        external.as_ref(),
+        env.lookup,
+        &GitLocalCommitLookup,
+    );
     match status {
         ToolStatus::NotInstalled => Err(CliError::ToolNotInstalled(tool_id.to_owned())),
-        ToolStatus::External { path, .. } => {
-            let dto = InstallOutcomeDto {
-                id: spec.id().to_owned(),
-                status: "external_skipped",
-                commit_sha: String::new(),
-                install_path: Some(path.display().to_string()),
-            };
-            if json {
-                write_json_success(env.stdout, "update", &dto).map_err(io_err)?;
-            } else {
-                writeln!(
-                    env.stdout,
-                    "Skipping {}: externally managed ({})",
-                    dto.id,
-                    path.display()
-                )
-                .map_err(io_err)?;
+        ToolStatus::External { path, version, .. } => match version {
+            ExternalVersionState::Unknown => {
+                let dto = InstallOutcomeDto {
+                    id: spec.id().to_owned(),
+                    status: "external_skipped",
+                    commit_sha: String::new(),
+                    install_path: Some(path.display().to_string()),
+                };
+                if json {
+                    write_json_success(env.stdout, "update", &dto).map_err(io_err)?;
+                } else {
+                    writeln!(
+                        env.stdout,
+                        "Skipping {}: externally managed ({})",
+                        dto.id,
+                        path.display()
+                    )
+                    .map_err(io_err)?;
+                }
+                Ok(())
             }
-            Ok(())
-        }
+            ExternalVersionState::UpToDate { local_sha } => {
+                let dto = InstallOutcomeDto {
+                    id: spec.id().to_owned(),
+                    status: "up_to_date",
+                    commit_sha: local_sha,
+                    install_path: Some(path.display().to_string()),
+                };
+                if json {
+                    write_json_success(env.stdout, "update", &dto).map_err(io_err)?;
+                } else {
+                    writeln!(
+                        env.stdout,
+                        "{} is already up to date ({})",
+                        dto.id,
+                        short_sha(&dto.commit_sha)
+                    )
+                    .map_err(io_err)?;
+                }
+                Ok(())
+            }
+            ExternalVersionState::CheckFailed { reason, .. } => {
+                Err(CatalogError::RemoteLookupFailed {
+                    repo: spec.git_url(),
+                    message: reason,
+                }
+                .into())
+            }
+            ExternalVersionState::UpdateAvailable { .. } => {
+                let paths = workspace.paths().clone();
+                let cancel = AtomicBool::new(false);
+                let result = {
+                    let installer = Installer::new(&paths, env.runner, env.prereqs.as_checker());
+                    installer.update_external_tool_cancellable(
+                        &spec,
+                        &path,
+                        &cancel,
+                        &mut |line| log_to_stderr(env.stderr, spec.id(), line),
+                    )?
+                };
+                let dto = InstallOutcomeDto {
+                    id: result.tool_id().to_owned(),
+                    status: "updated",
+                    commit_sha: result.commit_sha().to_owned(),
+                    install_path: result.install_path().map(|p| p.display().to_string()),
+                };
+                if json {
+                    write_json_success(env.stdout, "update", &dto).map_err(io_err)?;
+                } else {
+                    writeln!(
+                        env.stdout,
+                        "Updated {} ({})",
+                        dto.id,
+                        short_sha(&dto.commit_sha)
+                    )
+                    .map_err(io_err)?;
+                }
+                Ok(())
+            }
+        },
         ToolStatus::UpToDate { commit_sha } => {
             let dto = InstallOutcomeDto {
                 id: spec.id().to_owned(),
@@ -219,11 +268,14 @@ fn run_update_all(
     json: bool,
     env: &mut CliEnv<'_>,
 ) -> Result<(), CliError> {
-    let installed_specs: Vec<_> = workspace
+    let target_specs: Vec<_> = workspace
         .catalog()
         .tools()
         .iter()
-        .filter(|spec| workspace.installed().get(spec.id()).is_some())
+        .filter(|spec| {
+            workspace.installed().get(spec.id()).is_some()
+                || workspace.detect_external_tool(spec).is_some()
+        })
         .cloned()
         .collect();
 
@@ -232,17 +284,79 @@ fn run_update_all(
     let mut failed_count = 0usize;
     let mut missing_prereq_failures = 0usize;
 
-    for spec in installed_specs {
-        let status = evaluate_tool_status(&spec, workspace.installed(), env.lookup);
+    for spec in target_specs {
+        let external = workspace.detect_external_tool(&spec);
+        let status = evaluate_tool_status_with_external_and_local(
+            &spec,
+            workspace.installed(),
+            external.as_ref(),
+            env.lookup,
+            &GitLocalCommitLookup,
+        );
         match status {
-            ToolStatus::External { path, .. } => {
-                items.push(UpdateAllItemDto {
-                    id: spec.id().to_owned(),
-                    status: "external_skipped",
-                    commit_sha: None,
-                    error: Some(format!("externally managed ({})", path.display())),
-                });
-            }
+            ToolStatus::External { path, version, .. } => match version {
+                ExternalVersionState::Unknown => {
+                    items.push(UpdateAllItemDto {
+                        id: spec.id().to_owned(),
+                        status: "external_skipped",
+                        commit_sha: None,
+                        error: Some(format!("externally managed ({})", path.display())),
+                    });
+                }
+                ExternalVersionState::UpToDate { local_sha } => {
+                    items.push(UpdateAllItemDto {
+                        id: spec.id().to_owned(),
+                        status: "up_to_date",
+                        commit_sha: Some(local_sha),
+                        error: None,
+                    });
+                }
+                ExternalVersionState::CheckFailed { reason, .. } => {
+                    failed_count += 1;
+                    items.push(UpdateAllItemDto {
+                        id: spec.id().to_owned(),
+                        status: "check_failed",
+                        commit_sha: None,
+                        error: Some(reason),
+                    });
+                }
+                ExternalVersionState::UpdateAvailable { .. } => {
+                    let paths = workspace.paths().clone();
+                    let cancel = AtomicBool::new(false);
+                    let result = {
+                        let installer =
+                            Installer::new(&paths, env.runner, env.prereqs.as_checker());
+                        installer.update_external_tool_cancellable(
+                            &spec,
+                            &path,
+                            &cancel,
+                            &mut |line| log_to_stderr(env.stderr, spec.id(), line),
+                        )
+                    };
+                    match result {
+                        Ok(done) => {
+                            items.push(UpdateAllItemDto {
+                                id: done.tool_id().to_owned(),
+                                status: "updated",
+                                commit_sha: Some(done.commit_sha().to_owned()),
+                                error: None,
+                            });
+                        }
+                        Err(err) => {
+                            failed_count += 1;
+                            if matches!(err, InstallError::MissingPrerequisite { .. }) {
+                                missing_prereq_failures += 1;
+                            }
+                            items.push(UpdateAllItemDto {
+                                id: spec.id().to_owned(),
+                                status: "failed",
+                                commit_sha: None,
+                                error: Some(err.to_string()),
+                            });
+                        }
+                    }
+                }
+            },
             ToolStatus::UpToDate { commit_sha } => {
                 items.push(UpdateAllItemDto {
                     id: spec.id().to_owned(),

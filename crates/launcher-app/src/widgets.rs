@@ -466,6 +466,7 @@ pub fn tool_more_menu(
 ) -> AnyElement {
     let detail_lines = runtime.menu_detail_lines(spec);
     let building = runtime.building;
+    let can_take_over = runtime.is_external_git_updatable() && !building;
     let tool_id = spec.id().to_owned();
     let label = format!("{} seçenekleri", spec.name());
 
@@ -501,6 +502,18 @@ pub fn tool_more_menu(
                     });
                 }),
             );
+
+            if can_take_over {
+                let id_take_over = tool_id.clone();
+                let e_take_over = entity.clone();
+                menu = menu.item(PopupMenuItem::new("Yönetime al (sources/)").on_click(
+                    move |_, _, cx| {
+                        e_take_over.update(cx, |this, cx| {
+                            this.take_over_external_tool(&id_take_over, cx);
+                        });
+                    },
+                ));
+            }
 
             if building {
                 let id_cancel = tool_id.clone();

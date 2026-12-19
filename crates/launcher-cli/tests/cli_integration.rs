@@ -173,10 +173,24 @@ fn end_to_end_custom_command_lifecycle_over_real_binary() {
     assert_eq!(updates_list["data"].as_array().expect("array").len(), 1);
     assert_eq!(updates_list["data"][0]["id"], "demo-app");
 
+    let (code, _, _) = run_cli_bin(
+        &temp.0,
+        &cfg,
+        &src,
+        &["config", "set", "--auto-discovery", "false"],
+    );
+    assert_eq!(code, 0);
+
     let (code, upd_all, _) = run_cli_bin(&temp.0, &cfg, &src, &["update", "--all"]);
     assert_eq!(code, 0);
-    assert_eq!(upd_all["data"][0]["status"], "updated");
-    assert_eq!(upd_all["data"][0]["commit_sha"], sha_v2);
+    let demo_item = upd_all["data"]
+        .as_array()
+        .expect("update array")
+        .iter()
+        .find(|item| item["id"] == "demo-app")
+        .expect("demo-app item");
+    assert_eq!(demo_item["status"], "updated");
+    assert_eq!(demo_item["commit_sha"], sha_v2);
 
     let (code, _, _) = run_cli_bin(
         &temp.0,
@@ -232,4 +246,130 @@ fn config_persists_across_invocations_and_error_codes_are_deterministic() {
     let (code, bad_flag, _) = run_cli_bin(&temp.0, &cfg, &src, &["--no-such-flag"]);
     assert_eq!(code, 2);
     assert_eq!(bad_flag["error"]["code"], "invalid_arguments");
+}
+
+#[test]
+fn external_git_tool_updates_in_place_blocks_when_dirty_and_skips_non_git() {
+    let temp = TempDir::new("ext-git-cli");
+    let cfg = temp.0.join("cfg");
+    let src = temp.0.join("src");
+    fs::create_dir_all(temp.0.join("home")).expect("create home");
+
+    let (bare, seed, _sha_v1) = create_bare_repo(&temp.0, "ext-demo", "marker.txt", "v1\n");
+    let repo_url = format!("file://{}", bare.display());
+    let external_dir = temp.0.join("user-projects").join("ext-demo");
+    fs::create_dir_all(external_dir.parent().expect("parent")).expect("create user-projects");
+    run_git(
+        &temp.0,
+        &[
+            "clone",
+            "--branch",
+            "main",
+            bare.to_str().expect("utf8 bare"),
+            external_dir.to_str().expect("utf8 external"),
+        ],
+    );
+
+    let non_git_dir = temp.0.join("user-projects").join("plain-dir");
+    fs::create_dir_all(&non_git_dir).expect("create plain dir");
+
+    let install_cmd = if cfg!(windows) {
+        "echo ok>built.txt"
+    } else {
+        "echo ok > built.txt"
+    };
+
+    let (code, _, _) = run_cli_bin(
+        &temp.0,
+        &cfg,
+        &src,
+        &[
+            "tool",
+            "add",
+            "--id",
+            "ext-demo",
+            "--name",
+            "Ext Demo",
+            "--repo",
+            &repo_url,
+            "--kind",
+            "custom_command",
+            "--install-command",
+            install_cmd,
+        ],
+    );
+    assert_eq!(code, 0);
+
+    let (code, _, _) = run_cli_bin(
+        &temp.0,
+        &cfg,
+        &src,
+        &[
+            "config",
+            "set",
+            "--auto-discovery",
+            "false",
+            "--tool-local-path",
+            &format!("ext-demo={}", external_dir.display()),
+            "--tool-local-path",
+            &format!("coding-principles={}", non_git_dir.display()),
+        ],
+    );
+    assert_eq!(code, 0);
+
+    let sha_v2 = push_commit(&seed, "marker.txt", "v2\n");
+
+    let (code, updates_list, _) =
+        run_cli_bin(&temp.0, &cfg, &src, &["list", "--filter", "updates"]);
+    assert_eq!(code, 0);
+    let updates = updates_list["data"].as_array().expect("updates array");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["id"], "ext-demo");
+    assert_eq!(updates[0]["update_available"], true);
+    assert_eq!(updates[0]["external_source"], "manual_path");
+
+    let (code, upd_json, _) = run_cli_bin(&temp.0, &cfg, &src, &["update", "ext-demo"]);
+    assert_eq!(code, 0);
+    assert_eq!(upd_json["data"]["status"], "updated");
+    assert_eq!(upd_json["data"]["commit_sha"], sha_v2);
+    assert_eq!(
+        fs::read_to_string(external_dir.join("marker.txt")).expect("read updated marker"),
+        "v2\n"
+    );
+    assert!(external_dir.join("built.txt").is_file());
+    assert!(!cfg.join("installed.json").exists());
+    assert!(!src.join("ext-demo").exists());
+
+    let (code, up_to_date, _) = run_cli_bin(&temp.0, &cfg, &src, &["update", "ext-demo"]);
+    assert_eq!(code, 0);
+    assert_eq!(up_to_date["data"]["status"], "up_to_date");
+    assert_eq!(up_to_date["data"]["commit_sha"], sha_v2);
+
+    // Dirty external repo must fail with external_update_blocked
+    let sha_v3 = push_commit(&seed, "marker.txt", "v3\n");
+    fs::write(external_dir.join("marker.txt"), "dirty-local\n").expect("dirty file");
+    let (code, blocked, _) = run_cli_bin(&temp.0, &cfg, &src, &["update", "ext-demo"]);
+    assert_eq!(code, 1);
+    assert_eq!(blocked["error"]["code"], "external_update_blocked");
+    assert_eq!(
+        fs::read_to_string(external_dir.join("marker.txt")).expect("dirty edit preserved"),
+        "dirty-local\n"
+    );
+
+    // Clean up and verify update --all updates external git repo and skips non-git external
+    run_git(&external_dir, &["checkout", "--", "marker.txt"]);
+    let (code, upd_all, _) = run_cli_bin(&temp.0, &cfg, &src, &["update", "--all"]);
+    assert_eq!(code, 0);
+    let items = upd_all["data"].as_array().expect("items array");
+    let ext_item = items
+        .iter()
+        .find(|item| item["id"] == "ext-demo")
+        .expect("ext-demo in update --all");
+    assert_eq!(ext_item["status"], "updated");
+    assert_eq!(ext_item["commit_sha"], sha_v3);
+    let plain_item = items
+        .iter()
+        .find(|item| item["id"] == "coding-principles")
+        .expect("coding-principles in update --all");
+    assert_eq!(plain_item["status"], "external_skipped");
 }

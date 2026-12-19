@@ -379,7 +379,12 @@ impl ToolRuntime {
             stage,
             BadgeDetailTone::Accent,
         )];
-        if let ToolStatus::UpdateAvailable { remote_sha, .. } = &self.status {
+        if let ToolStatus::UpdateAvailable { remote_sha, .. }
+        | ToolStatus::External {
+            version: ExternalVersionState::UpdateAvailable { remote_sha, .. },
+            ..
+        } = &self.status
+        {
             rows.push(BadgeDetailRow::mono(
                 "Hedef",
                 short_sha(remote_sha),
@@ -432,7 +437,37 @@ impl ToolRuntime {
     }
 
     pub fn has_update(&self) -> bool {
-        matches!(self.status, ToolStatus::UpdateAvailable { .. })
+        matches!(
+            self.status,
+            ToolStatus::UpdateAvailable { .. }
+                | ToolStatus::External {
+                    version: ExternalVersionState::UpdateAvailable { .. },
+                    ..
+                }
+        )
+    }
+
+    pub fn external_git_target(&self) -> Option<(&Path, ExternalSource)> {
+        match &self.status {
+            ToolStatus::External {
+                path,
+                source,
+                version,
+            } if version.is_git_backed() => Some((path.as_path(), *source)),
+            _ => None,
+        }
+    }
+
+    pub fn is_external_git_updatable(&self) -> bool {
+        self.external_git_target().is_some()
+    }
+
+    pub fn action_button_kind(&self) -> ButtonKind {
+        if self.badge() == ToolBadgeKind::External && self.has_external_update() {
+            ButtonKind::Solid
+        } else {
+            self.badge().action_button_kind()
+        }
     }
 
     pub fn primary_action_label(&self, kind: ToolKind) -> &'static str {
@@ -441,7 +476,20 @@ impl ToolRuntime {
             ToolBadgeKind::Error => "Yeniden Dene",
             ToolBadgeKind::MissingPrereq => "Yeniden Tara",
             ToolBadgeKind::UpdateAvailable => "Güncelle",
-            ToolBadgeKind::External => "Yönetime Al",
+            ToolBadgeKind::External => {
+                if self.has_external_update() {
+                    "Güncelle"
+                } else if self.is_external_git_updatable() {
+                    match kind {
+                        ToolKind::KnowledgeRepo => "Eşitle",
+                        ToolKind::CargoBin | ToolKind::ScriptTool | ToolKind::CustomCommand => {
+                            "Yeniden Kur"
+                        }
+                    }
+                } else {
+                    "Yönetime Al"
+                }
+            }
             ToolBadgeKind::NotInstalled => "Kur",
             ToolBadgeKind::UpToDate => match kind {
                 ToolKind::KnowledgeRepo => "Eşitle",
@@ -513,7 +561,11 @@ impl ToolRuntime {
     pub fn card_commit_line(&self, _spec: &ToolSpec) -> (String, bool) {
         if self.building {
             let target = match &self.status {
-                ToolStatus::UpdateAvailable { remote_sha, .. } => {
+                ToolStatus::UpdateAvailable { remote_sha, .. }
+                | ToolStatus::External {
+                    version: ExternalVersionState::UpdateAvailable { remote_sha, .. },
+                    ..
+                } => {
                     format!("Hedef  ·  {}", short_sha(remote_sha))
                 }
                 _ => "İşlem sürüyor…".to_owned(),
@@ -1167,9 +1219,10 @@ mod tests {
         assert_eq!(rt.badge(), ToolBadgeKind::External);
         assert_eq!(rt.badge().label(), "YÜKLÜ");
         assert_eq!(rt.badge_color(&palette), palette.status_info);
-        assert_eq!(rt.badge().action_button_kind(), ButtonKind::Inset);
+        assert_eq!(rt.action_button_kind(), ButtonKind::Inset);
         assert!(rt.is_installed());
         assert!(!rt.has_update());
+        assert!(!rt.is_external_git_updatable());
         assert!(rt.matches_filter(ToolFilter::Installed));
         assert!(!rt.matches_filter(ToolFilter::Missing));
         assert!(!rt.matches_filter(ToolFilter::Updates));
@@ -1195,7 +1248,17 @@ mod tests {
         };
         assert_eq!(ext_up_to_date.badge().label(), "YÜKLÜ");
         assert_eq!(ext_up_to_date.badge_color(&palette), palette.status_success);
+        assert_eq!(ext_up_to_date.action_button_kind(), ButtonKind::Inset);
         assert!(!ext_up_to_date.has_update());
+        assert!(ext_up_to_date.is_external_git_updatable());
+        assert_eq!(
+            ext_up_to_date.primary_action_label(ToolKind::KnowledgeRepo),
+            "Eşitle"
+        );
+        assert_eq!(
+            ext_up_to_date.primary_action_label(ToolKind::CargoBin),
+            "Yeniden Kur"
+        );
         assert_eq!(ext_up_to_date.commit_summary(), "8c12e04");
         assert_eq!(ext_up_to_date.badge_detail(kb).title, "Yüklü ve güncel");
 
@@ -1212,13 +1275,24 @@ mod tests {
         };
         assert_eq!(ext_outdated.badge().label(), "YÜKLÜ");
         assert_eq!(ext_outdated.badge_color(&palette), palette.status_warning);
-        assert!(!ext_outdated.has_update());
+        assert_eq!(ext_outdated.action_button_kind(), ButtonKind::Solid);
+        assert!(ext_outdated.has_update());
         assert!(ext_outdated.has_external_update());
+        assert!(ext_outdated.is_external_git_updatable());
+        assert!(ext_outdated.matches_filter(ToolFilter::Updates));
+        assert_eq!(
+            ext_outdated.primary_action_label(ToolKind::ScriptTool),
+            "Güncelle"
+        );
         assert_eq!(ext_outdated.commit_summary(), "8c12e04 → d91b7a2");
         let outdated_detail = ext_outdated.badge_detail(kb);
         assert_eq!(outdated_detail.title, "Güncelleme var");
         assert_eq!(outdated_detail.rows[0].value, "8c12e04");
         assert_eq!(outdated_detail.rows[1].value, "d91b7a2");
+
+        let mut runtimes = BTreeMap::new();
+        runtimes.insert("dsh-bridge".to_owned(), ext_outdated);
+        assert_eq!(compute_counts(catalog.tools(), &runtimes).updates, 1);
     }
 
     #[test]

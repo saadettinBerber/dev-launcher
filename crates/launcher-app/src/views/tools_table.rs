@@ -89,8 +89,8 @@ fn render_table_row(
     let runtime = app.runtime_for(spec.id());
     let badge_kind = runtime.badge();
     let badge_color = runtime.badge_color(palette);
-    let action_kind = badge_kind.action_button_kind();
-    let commit_color = if runtime.has_update() || runtime.has_external_update() {
+    let action_kind = runtime.action_button_kind();
+    let commit_color = if runtime.has_update() {
         palette.status_warning
     } else if runtime.has_external_up_to_date() {
         palette.status_success

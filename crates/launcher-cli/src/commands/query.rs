@@ -1,6 +1,6 @@
 use launcher_catalog::{
     CORE_PREREQUISITES, CatalogError, ExternalSource, ExternalVersionState, GitLocalCommitLookup,
-    ToolOrigin, ToolSpec, ToolStatus, collect_prerequisite_names, evaluate_catalog,
+    ToolOrigin, ToolSpec, ToolStatus, collect_prerequisite_names,
     evaluate_tool_status_with_external_and_local, redact_url_credentials, short_sha,
 };
 use launcher_installer::LauncherWorkspace;
@@ -111,16 +111,6 @@ pub(crate) fn run_list(
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
 
-    let status_map = if args.filter == CliFilter::Updates {
-        Some(evaluate_catalog(
-            workspace.catalog(),
-            workspace.installed(),
-            env.lookup,
-        ))
-    } else {
-        None
-    };
-
     let mut items = Vec::new();
     for spec in workspace.catalog().tools() {
         if !matches_search(spec, &query) {
@@ -133,27 +123,61 @@ pub(crate) fn run_list(
             None
         };
         let is_installed = rec.is_some() || external.is_some();
-        let status = status_map
-            .as_ref()
-            .and_then(|list| list.iter().find(|(id, _)| id == spec.id()))
-            .map(|(_, st)| st);
+        let status = (args.filter == CliFilter::Updates).then(|| {
+            evaluate_tool_status_with_external_and_local(
+                spec,
+                workspace.installed(),
+                external.as_ref(),
+                env.lookup,
+                &GitLocalCommitLookup,
+            )
+        });
 
         let keep = match args.filter {
             CliFilter::All => true,
             CliFilter::Installed => is_installed,
             CliFilter::Missing => !is_installed,
-            CliFilter::Updates => matches!(status, Some(ToolStatus::UpdateAvailable { .. })),
+            CliFilter::Updates => matches!(
+                status.as_ref(),
+                Some(ToolStatus::UpdateAvailable { .. })
+                    | Some(ToolStatus::External {
+                        version: ExternalVersionState::UpdateAvailable { .. },
+                        ..
+                    })
+            ),
         };
         if !keep {
             continue;
         }
 
-        let (remote_sha, update_available) = match status {
+        let (external_local_sha, remote_sha, update_available) = match status.as_ref() {
             Some(ToolStatus::UpdateAvailable { remote_sha, .. }) => {
-                (Some(remote_sha.clone()), Some(true))
+                (None, Some(remote_sha.clone()), Some(true))
             }
-            Some(ToolStatus::UpToDate { commit_sha }) => (Some(commit_sha.clone()), Some(false)),
-            _ => (None, None),
+            Some(ToolStatus::External {
+                version:
+                    ExternalVersionState::UpdateAvailable {
+                        local_sha,
+                        remote_sha,
+                    },
+                ..
+            }) => (
+                Some(local_sha.clone()),
+                Some(remote_sha.clone()),
+                Some(true),
+            ),
+            Some(ToolStatus::UpToDate { commit_sha }) => {
+                (None, Some(commit_sha.clone()), Some(false))
+            }
+            Some(ToolStatus::External {
+                version: ExternalVersionState::UpToDate { local_sha },
+                ..
+            }) => (
+                Some(local_sha.clone()),
+                Some(local_sha.clone()),
+                Some(false),
+            ),
+            _ => (None, None, None),
         };
 
         let origin = workspace
@@ -170,7 +194,9 @@ pub(crate) fn run_list(
             kind: spec.kind().as_str().to_owned(),
             origin: origin.as_str().to_owned(),
             installed: is_installed,
-            installed_sha: rec.map(|r| r.commit_sha().to_owned()),
+            installed_sha: rec
+                .map(|r| r.commit_sha().to_owned())
+                .or(external_local_sha),
             remote_sha,
             update_available,
             auto_update: workspace.settings().is_auto_update(spec.id()),
@@ -190,7 +216,10 @@ pub(crate) fn run_list(
                 item.update_available,
                 item.external_source,
             ) {
-                (Some(sha), Some(true), _) => format!("update ({})", short_sha(sha)),
+                (Some(sha), Some(true), Some(source)) => {
+                    format!("update ({}, {})", short_sha(sha), source.as_str())
+                }
+                (Some(sha), Some(true), None) => format!("update ({})", short_sha(sha)),
                 (Some(sha), _, _) => format!("installed ({})", short_sha(sha)),
                 (None, _, Some(source)) => format!("external ({})", source.as_str()),
                 (None, _, None) => "missing".to_owned(),

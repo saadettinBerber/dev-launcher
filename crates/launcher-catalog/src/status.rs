@@ -57,6 +57,14 @@ impl ExternalVersionState {
             Self::CheckFailed { .. } => "check_failed",
         }
     }
+
+    pub const fn is_git_backed(&self) -> bool {
+        !matches!(self, Self::Unknown)
+    }
+
+    pub const fn has_update(&self) -> bool {
+        matches!(self, Self::UpdateAvailable { .. })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -679,6 +687,23 @@ mod tests {
                 ..
             } if sha == SHA_A && reason.contains("offline")
         ));
+
+        let unknown = ExternalVersionState::Unknown;
+        let up_to_date_ver = ExternalVersionState::UpToDate {
+            local_sha: SHA_A.to_owned(),
+        };
+        let outdated_ver = ExternalVersionState::UpdateAvailable {
+            local_sha: SHA_A.to_owned(),
+            remote_sha: SHA_B.to_owned(),
+        };
+        let failed_ver = ExternalVersionState::CheckFailed {
+            local_sha: Some(SHA_A.to_owned()),
+            reason: "offline".to_owned(),
+        };
+        assert!(!unknown.is_git_backed() && !unknown.has_update());
+        assert!(up_to_date_ver.is_git_backed() && !up_to_date_ver.has_update());
+        assert!(outdated_ver.is_git_backed() && outdated_ver.has_update());
+        assert!(failed_ver.is_git_backed() && !failed_ver.has_update());
     }
 
     #[test]

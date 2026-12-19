@@ -91,13 +91,14 @@ fn render_tool_card(
     let runtime = app.runtime_for(spec.id());
     let badge_kind = runtime.badge();
     let badge_color = runtime.badge_color(palette);
-    let action_kind = badge_kind.action_button_kind();
+    let action_kind = runtime.action_button_kind();
     let auto_update = app.settings().is_auto_update(spec.id());
     let (commit_text, highlight_commit) = runtime.card_commit_line(spec);
 
-    let card_border = match badge_kind {
-        ToolBadgeKind::UpdateAvailable | ToolBadgeKind::Building => palette.accent_fill,
-        _ => palette.border_subtle,
+    let card_border = if runtime.has_update() || badge_kind == ToolBadgeKind::Building {
+        palette.accent_fill
+    } else {
+        palette.border_subtle
     };
 
     let commit_color = if badge_kind == ToolBadgeKind::MissingPrereq {

@@ -26,7 +26,7 @@
 | Pencere ve arka plan | Sadece ana pencere + uygulama ikonu (**tray yok**) | Sistem tepsisi (`tray-icon`) ve menü çubuğu entegrasyonu üç işletim sisteminde event-loop karmaşıklığı yaratır. İlk mimari sade tutulur; otomatik güncelleme kontrolleri uygulama açıkken yapılır. |
 | Kurulum ve güncelleme | Kaynaktan kurulum + Commit `SHA` karşılaştırması | Araç repolarında GitHub Releases yoktur. Yerel `installed.json` içindeki son kurulan Git commit kimliği (`SHA`) ile her aracın düzenlenebilir `repo` URL'si ve `branch` değerindeki uzak `SHA` karşılaştırılarak güncelleme tespiti yapılır. |
 | Disk alanı yönetimi | Derleme sonrası `target/` temizliği (`cargo clean`) | Rust derleme çıktıları yüzlerce MB yer kaplar. Binary kurulduktan hemen sonra `target/` temizlenir; diskte yalnızca kaynak kod ve kurulan binary kalır. |
-| Dizin izolasyonu | OS-duyarlı varsayılan `sources/` dizini | Launcher kendi indirme/derleme dizinini yönetir ve Ayarlar'dan değiştirilebilir; kullanıcının geliştirme klasörlerindeki yarıda kalmış değişikliklere dokunmaz. |
+| Dizin izolasyonu | OS-duyarlı `sources/` + güvenli harici git güncellemesi | Yönetilen `sources/` dizini tam yetkili (`--force`, `cargo clean`, kaldırma) kalır. Kullanıcının tanıttığı ve `origin` adresi araç tanımıyla eşleşen harici git dizinleri ise yalnızca yıkıcı olmayan biçimde (temiz çalışma ağacı + beklenen dal + `git merge --ff-only`, `cargo clean` ve silme olmadan) yerinde güncellenir. |
 | Katalog ve tercihler | Gömülü `catalog.toml`, yerel `user_catalog.json`, `icons/`, `settings.json` ve `installed.json` | Gömülü araç tanımları (`description` dahil) tek kaynakta (`catalog.toml`) yaşar; kullanıcı override'ları, özel araçlar ve simge görselleri `<config_dir>/user_catalog.json` ile `<config_dir>/icons/` altında saklanır. `settings.json` ve `installed.json` şemaları geriye dönük uyumlu kalır. |
 | Hafif bağımlılık yığını | `gpui-kit` arka plan executor'ı + sistem `git` (etkileşimsiz SSH/HTTPS) | Uzak commit `SHA` kontrolünü `git ls-remote` (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, `credential.interactive=never`, `BatchMode=yes`) ile yapmak hem GitHub API sınırından hem uygulama içi token/TLS/`libgit2` yükünden kaçınır ve SSH/credential helper ile GitHub, Bitbucket ve GitLab özel depolarını doğal destekler. |
 
@@ -79,21 +79,27 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü)     launcher-cli (dev-launcher-cli
 
 3. **Uzak sürüm kontrolü:** Her aracın `repo` (kısa `owner/repo` veya tam HTTPS/SSH URL) ve `branch` bilgisi için uzak depodaki son commit `SHA` değeri `git ls-remote` (etkileşimsiz SSH/HTTPS) üzerinden sorgulanır.
 
-4. **Durum üretme:** Yerel kurulum ve uzak `SHA` karşılaştırılarak her araç için durum belirlenir: `NotInstalled`, `UpToDate`, `UpdateAvailable` veya `CheckFailed`.
+4. **Durum üretme:** Yerel kurulum ve uzak `SHA` karşılaştırılarak her araç için durum belirlenir: `NotInstalled`, `External` (`Unknown`, `UpToDate`, `UpdateAvailable`, `CheckFailed`), `UpToDate`, `UpdateAvailable` veya `CheckFailed`.
 
-5. **Kurulum/güncelleme adaptörü:** Araç `auto_update` kapsamındaysa veya kullanıcı başlattıysa önce depo senkronize edilir (URL değişmişse `origin` güncellenir, tek `fetch` + `checkout --force -B`), ardından ilgili adaptör çalışır:
+5. **Kurulum/güncelleme adaptörü:** Araç `auto_update` kapsamındaysa veya kullanıcı başlattıysa iki güvenli yol izlenir:
+
+   - **Yönetilen `sources/` dizini:** Depo `origin` URL'si eşitlenir, `fetch` + `checkout --force -B` çalışır ve kurulum sonrası `clean_target = true` ise `target/` temizlenir.
+
+   - **Harici git dizini (`External` ve `origin` eşleşmesi):** Çalışma ağacı temizse ve beklenen daldaysa yalnızca `git fetch` + `git merge --ff-only` uygulanır; kirli/farklı dal/detached HEAD/çakışma durumunda durulup hata bildirilir. `knowledge_repo` için mevcut symlink değiştirilmez; diğer türlerde kurulum adaptörü `repo_root` içinde **`cargo clean` çalıştırmadan** yürütülür ve harici dizin asla silinmez (`installed.json` güncellenmez). Salt binary (`SystemBinary`) veya git dışı harici tespitlerde *"Yönetime Al"* davranışı korunur.
+
+   Adaptör davranışları:
 
    - `cargo_bin`: `cargo install --locked --force` ve varsa `post_install` komutu (`clean-skillcraft install` gibi).
 
-   - `knowledge_repo`: `knowledge-bank` veri dizinine ilgili klasör veya `link_subpath` (`principles/`) bağlantısı.
+   - `knowledge_repo`: yönetilen kurulumda `knowledge-bank` veri dizinine ilgili klasör veya `link_subpath` (`principles/`) bağlantısı; harici dizinde yalnızca güvenli git güncellemesi.
 
    - `script_tool`: önkoşul kontrolüyle (`node`, `dsh` vb.) aracın kendi kurulum/yenileme akışı.
 
    - `custom_command`: kullanıcının tanımladığı serbest kurulum komutu (`install_command`, opsiyonel `working_dir` içinde `sh -c` / `cmd /C`), varsa `post_install`.
 
-6. **Temizlik:** `clean_target = true` tanımlı `cargo_bin` araçlarında kurulum biter bitmez `target/` klasörü `cargo clean` ile silinir.
+6. **Temizlik:** Yalnızca yönetilen `sources/` dizinindeki `clean_target = true` tanımlı `cargo_bin` araçlarında kurulum biter bitmez `target/` klasörü `cargo clean` ile silinir. Harici geliştirme dizinlerindeki `target/` klasörüne dokunulmaz.
 
-7. **Kayıt:** İşlem başarılıysa yeni kurulan commit `SHA` değeri `installed.json` dosyasına yazılır; hata oluşursa araç `Failed` durumuna alınır ve log kullanıcıya gösterilir.
+7. **Kayıt:** Yönetilen kurulum başarılıysa yeni kurulan commit `SHA` değeri `installed.json` dosyasına yazılır; harici git güncellemesinde `installed.json` değiştirilmez. Hata oluşursa araç `Failed` durumuna alınır ve log kullanıcıya gösterilir.
 
 ## 5. Geliştirme Aşamaları ve Dal Stratejisi
 

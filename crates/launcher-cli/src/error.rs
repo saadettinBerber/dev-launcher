@@ -177,6 +177,14 @@ fn classify_install(err: &InstallError) -> ErrorClassification {
             hint: hint.clone(),
             details: None,
         },
+        InstallError::ExternalUpdateBlocked { tool_id, .. } => ErrorClassification {
+            code: "external_update_blocked",
+            exit_code: ExitStatusCode::RUNTIME,
+            hint: Some(format!(
+                "Commit or stash local changes, switch to the configured branch, or run 'dev-launcher-cli install {tool_id}' to manage a separate copy."
+            )),
+            details: None,
+        },
         InstallError::InvalidWorkingDir { .. } => {
             simple("invalid_working_dir", ExitStatusCode::USAGE_OR_VALIDATION)
         }

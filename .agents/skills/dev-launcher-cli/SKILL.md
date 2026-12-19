@@ -104,7 +104,7 @@ dev-launcher-cli uninstall <id> [--remove-source] [--json]
 ```
 
 - `install` ve `update`, `git` kimlik bilgilerini etkileşimsiz kullanır (`GIT_TERMINAL_PROMPT=0` vb.); token/parola saklamaz.
-- `update <id>`, harici algılanan araçları `external_skipped` olarak atlar; `update --all` yalnızca `installed.json` içindeki yönetilen araçları günceller.
+- `update <id>` ve `update --all`, `origin` adresi eşleşen git tabanlı harici araçları yerinde güvenli fast-forward (`git fetch` + `git merge --ff-only`, `cargo clean` ve `installed.json` yazımı olmadan) ile günceller; kirli/farklı dal/çakışma durumunda çıkış kodu `1` (`external_update_blocked`) döner. Git deposu olmayan veya `SystemBinary` harici tespitler `external_skipped` olarak atlanır.
 - `uninstall <id>`, yönetilen `sources/` dışındaki harici symlink'lere dokunmaz. `--remove-source` yalnızca yönetilen `sources/<id>` klasörünü siler.
 
 ### 3. Katalog yönetimi (`tool`)

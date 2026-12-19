@@ -23,6 +23,12 @@ pub enum InstallError {
         hint: Option<String>,
         details: String,
     },
+    #[error("external repository for '{tool_id}' cannot be updated safely at {path}: {reason}")]
+    ExternalUpdateBlocked {
+        tool_id: String,
+        path: PathBuf,
+        reason: String,
+    },
     #[error("invalid working directory '{path}' for tool '{tool_id}'")]
     InvalidWorkingDir { tool_id: String, path: String },
     #[error("working directory does not exist for tool '{tool_id}': {path}")]
