@@ -24,24 +24,14 @@ jobs:
         include:
           - os: macos-14
             target: aarch64-apple-darwin
-            ext: tar.gz
-            bin_ext: ""
           - os: macos-14
             target: x86_64-apple-darwin
-            ext: tar.gz
-            bin_ext: ""
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            ext: tar.gz
-            bin_ext: ""
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            ext: tar.gz
-            bin_ext: ""
           - os: windows-2025
             target: x86_64-pc-windows-msvc
-            ext: zip
-            bin_ext: ".exe"
 
     steps:
       - name: Checkout repository
@@ -75,34 +65,15 @@ jobs:
             echo "No tag provided for workflow_dispatch; skipping version match check."
             exit 0
           fi
-          WS_VERSION="$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
-          if [ "$EXPECTED_TAG" != "v${WS_VERSION}" ]; then
-            echo "Tag $EXPECTED_TAG does not match workspace version v${WS_VERSION}"
-            exit 1
-          fi
+          cargo xtask verify-tag "$EXPECTED_TAG"
 
       - name: Build launcher-app and dev-launcher-cli
         env:
           DEV_LAUNCHER_BUILD_SHA: ${{ github.sha }}
         run: cargo build --release --locked -p launcher-app -p launcher-cli --target ${{ matrix.target }}
 
-      - name: Package Unix archives
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          mkdir -p dist
-          RELEASE_DIR="target/${{ matrix.target }}/release"
-          tar -C "$RELEASE_DIR" -czf "dist/launcher-app-${{ matrix.target }}.${{ matrix.ext }}" launcher-app
-          tar -C "$RELEASE_DIR" -czf "dist/dev-launcher-cli-${{ matrix.target }}.${{ matrix.ext }}" dev-launcher-cli
-
-      - name: Package Windows archives
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $releaseDir = "target/${{ matrix.target }}/release"
-          Compress-Archive -Path "$releaseDir/launcher-app.exe" -DestinationPath "dist/launcher-app-${{ matrix.target }}.${{ matrix.ext }}" -Force
-          Compress-Archive -Path "$releaseDir/dev-launcher-cli.exe" -DestinationPath "dist/dev-launcher-cli-${{ matrix.target }}.${{ matrix.ext }}" -Force
+      - name: Package release archives with xtask
+        run: cargo xtask package --target ${{ matrix.target }} --dist dist
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -126,7 +97,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd dist
-          LC_ALL=C sha256sum launcher-app-* dev-launcher-cli-* | sort -k2 > SHA256SUMS.txt
+          LC_ALL=C sha256sum *.tar.gz *.zip | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
