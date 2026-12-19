@@ -20,7 +20,8 @@ pub use state::{
     LauncherSettings, ThemePreference, ViewMode,
 };
 pub use status::{
-    GitLsRemoteLookup, RemoteCommitLookup, ToolStatus, evaluate_catalog, evaluate_tool_status,
+    ExternalInstallation, ExternalSource, GitLsRemoteLookup, RemoteCommitLookup, ToolStatus,
+    evaluate_catalog, evaluate_tool_status, evaluate_tool_status_with_external,
     parse_ls_remote_sha, parse_ls_remote_sha_for_ref, short_sha,
 };
 pub use user_catalog::{USER_CATALOG_SCHEMA_VERSION, UserCatalog};

@@ -341,6 +341,11 @@ pub(crate) enum ConfigCommand {
             "auto_update",
             "check_interval",
             "clean_target",
+            "auto_discovery",
+            "add_discovery_dir",
+            "remove_discovery_dir",
+            "tool_local_path",
+            "clear_tool_local_path",
         ])
 ))]
 pub(crate) struct ConfigSetArgs {
@@ -361,6 +366,26 @@ pub(crate) struct ConfigSetArgs {
     /// Automatically run cargo clean after cargo_bin builds
     #[arg(long, action = ArgAction::Set)]
     pub clean_target: Option<bool>,
+
+    /// Enable or disable automatic discovery of externally installed tools
+    #[arg(long, action = ArgAction::Set)]
+    pub auto_discovery: Option<bool>,
+
+    /// Add a directory to scan for externally installed tool repositories
+    #[arg(long, action = ArgAction::Append, value_name = "PATH")]
+    pub add_discovery_dir: Vec<PathBuf>,
+
+    /// Remove a directory from the external tool discovery scan list
+    #[arg(long, action = ArgAction::Append, value_name = "PATH")]
+    pub remove_discovery_dir: Vec<PathBuf>,
+
+    /// Set a manual local installation path override for a tool (format: <id>=<path>)
+    #[arg(long, action = ArgAction::Append, value_name = "ID=PATH", value_parser = parse_tool_local_path_assignment)]
+    pub tool_local_path: Vec<(String, PathBuf)>,
+
+    /// Clear a manual local installation path override for a tool
+    #[arg(long, action = ArgAction::Append, value_name = "ID")]
+    pub clear_tool_local_path: Vec<String>,
 }
 
 pub(crate) fn parse_auto_update_assignment(raw: &str) -> Result<(String, bool), String> {
@@ -381,6 +406,21 @@ pub(crate) fn parse_auto_update_assignment(raw: &str) -> Result<(String, bool), 
         }
     };
     Ok((trimmed_id.to_owned(), enabled))
+}
+
+pub(crate) fn parse_tool_local_path_assignment(raw: &str) -> Result<(String, PathBuf), String> {
+    let (id, path) = raw
+        .split_once('=')
+        .ok_or_else(|| "expected '<id>=<path>'".to_owned())?;
+    let trimmed_id = id.trim();
+    if trimmed_id.is_empty() {
+        return Err("tool id cannot be empty".to_owned());
+    }
+    let trimmed_path = path.trim();
+    if trimmed_path.is_empty() {
+        return Err("local path cannot be empty".to_owned());
+    }
+    Ok((trimmed_id.to_owned(), PathBuf::from(trimmed_path)))
 }
 
 pub(crate) fn wants_json(args: &[OsString]) -> bool {

@@ -1,6 +1,8 @@
 use std::sync::atomic::AtomicBool;
 
-use launcher_catalog::{CatalogError, ToolStatus, evaluate_tool_status, short_sha};
+use launcher_catalog::{
+    CatalogError, ToolStatus, evaluate_tool_status, evaluate_tool_status_with_external, short_sha,
+};
 use launcher_installer::{InstallError, Installer, LauncherWorkspace};
 use serde::Serialize;
 
@@ -102,12 +104,35 @@ pub(crate) fn run_update(
         .cloned()
         .ok_or_else(|| CatalogError::ToolNotFound(tool_id.to_owned()))?;
 
-    if workspace.installed().get(tool_id).is_none() {
-        return Err(CliError::ToolNotInstalled(tool_id.to_owned()));
-    }
-
-    let status = evaluate_tool_status(&spec, workspace.installed(), env.lookup);
+    let external = workspace.detect_external_tool(&spec);
+    let status = evaluate_tool_status_with_external(
+        &spec,
+        workspace.installed(),
+        external.as_ref(),
+        env.lookup,
+    );
     match status {
+        ToolStatus::NotInstalled => Err(CliError::ToolNotInstalled(tool_id.to_owned())),
+        ToolStatus::External { path, .. } => {
+            let dto = InstallOutcomeDto {
+                id: spec.id().to_owned(),
+                status: "external_skipped",
+                commit_sha: String::new(),
+                install_path: Some(path.display().to_string()),
+            };
+            if json {
+                write_json_success(env.stdout, "update", &dto).map_err(io_err)?;
+            } else {
+                writeln!(
+                    env.stdout,
+                    "Skipping {}: externally managed ({})",
+                    dto.id,
+                    path.display()
+                )
+                .map_err(io_err)?;
+            }
+            Ok(())
+        }
         ToolStatus::UpToDate { commit_sha } => {
             let dto = InstallOutcomeDto {
                 id: spec.id().to_owned(),
@@ -137,7 +162,7 @@ pub(crate) fn run_update(
             message: reason,
         }
         .into()),
-        ToolStatus::UpdateAvailable { .. } | ToolStatus::NotInstalled => {
+        ToolStatus::UpdateAvailable { .. } => {
             let clean_override = resolve_clean_override(workspace, args.no_clean_target);
             let paths = workspace.paths().clone();
             let cancel = AtomicBool::new(false);
@@ -197,6 +222,14 @@ fn run_update_all(
     for spec in installed_specs {
         let status = evaluate_tool_status(&spec, workspace.installed(), env.lookup);
         match status {
+            ToolStatus::External { path, .. } => {
+                items.push(UpdateAllItemDto {
+                    id: spec.id().to_owned(),
+                    status: "external_skipped",
+                    commit_sha: None,
+                    error: Some(format!("externally managed ({})", path.display())),
+                });
+            }
             ToolStatus::UpToDate { commit_sha } => {
                 items.push(UpdateAllItemDto {
                     id: spec.id().to_owned(),

@@ -1,12 +1,15 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use launcher_catalog::{
-    CORE_PREREQUISITES, Catalog, InstalledState, LauncherSettings, ToolIcon, ToolOrigin, ToolSpec,
-    ToolSpecDraft, UserCatalog, collect_prerequisite_names, import_icon_file,
+    CORE_PREREQUISITES, Catalog, ExternalInstallation, ExternalSource, InstalledState,
+    LauncherSettings, ToolIcon, ToolKind, ToolOrigin, ToolSpec, ToolSpecDraft, UserCatalog,
+    collect_prerequisite_names, import_icon_file,
 };
 use launcher_platform::{
     LauncherPaths, PrerequisiteStatus, SystemBaseDirs, TargetOs, check_prerequisites,
+    find_binary_on_system, find_repo_in_scan_dirs, inspect_knowledge_link,
 };
 
 use crate::error::InstallError;
@@ -219,12 +222,125 @@ impl LauncherWorkspace {
         check_prerequisites(&refs)
     }
 
+    pub fn detect_external_tool(&self, spec: &ToolSpec) -> Option<ExternalInstallation> {
+        if self.installed.get(spec.id()).is_some() {
+            return None;
+        }
+
+        if let Some(manual) = self.settings.tool_local_path(spec.id()) {
+            return manual.exists().then(|| ExternalInstallation {
+                path: manual.to_path_buf(),
+                source: ExternalSource::ManualPath,
+            });
+        }
+
+        if !self.settings.auto_discovery() {
+            return None;
+        }
+
+        match spec.kind() {
+            ToolKind::KnowledgeRepo => inspect_knowledge_link(
+                &self.paths.knowledge_link_path(spec.id()),
+                self.paths.sources_dir(),
+            )
+            .map(|path| ExternalInstallation {
+                path,
+                source: ExternalSource::KnowledgeLink,
+            })
+            .or_else(|| self.find_in_discovery_dirs(spec)),
+            ToolKind::CargoBin | ToolKind::CustomCommand => spec
+                .binary()
+                .and_then(find_binary_on_system)
+                .map(|path| ExternalInstallation {
+                    path,
+                    source: ExternalSource::SystemBinary,
+                })
+                .or_else(|| self.find_in_discovery_dirs(spec)),
+            ToolKind::ScriptTool => self.find_in_discovery_dirs(spec),
+        }
+    }
+
+    pub fn detect_all_external_tools(&self) -> BTreeMap<String, ExternalInstallation> {
+        self.catalog
+            .tools()
+            .iter()
+            .filter_map(|spec| {
+                self.detect_external_tool(spec)
+                    .map(|ext| (spec.id().to_owned(), ext))
+            })
+            .collect()
+    }
+
     pub fn save_settings(&self) -> Result<(), InstallError> {
         Ok(self.settings.save(self.paths.settings_file())?)
     }
 
     pub fn save_installed(&self) -> Result<(), InstallError> {
         Ok(self.installed.save(self.paths.installed_file())?)
+    }
+
+    pub fn set_auto_discovery(&mut self, enabled: bool) -> Result<(), InstallError> {
+        let previous = self.settings.auto_discovery();
+        self.settings.set_auto_discovery(enabled);
+        if let Err(err) = self.save_settings() {
+            self.settings.set_auto_discovery(previous);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn add_discovery_dir(&mut self, dir: PathBuf) -> Result<bool, InstallError> {
+        let previous = self.settings.discovery_dirs().to_vec();
+        if !self.settings.add_discovery_dir(dir) {
+            return Ok(false);
+        }
+        if let Err(err) = self.save_settings() {
+            self.settings.set_discovery_dirs(previous);
+            return Err(err);
+        }
+        Ok(true)
+    }
+
+    pub fn remove_discovery_dir(&mut self, dir: &Path) -> Result<bool, InstallError> {
+        let previous = self.settings.discovery_dirs().to_vec();
+        if !self.settings.remove_discovery_dir(dir) {
+            return Ok(false);
+        }
+        if let Err(err) = self.save_settings() {
+            self.settings.set_discovery_dirs(previous);
+            return Err(err);
+        }
+        Ok(true)
+    }
+
+    pub fn set_tool_local_path(
+        &mut self,
+        tool_id: &str,
+        path: Option<PathBuf>,
+    ) -> Result<(), InstallError> {
+        let previous = self
+            .settings
+            .tool_local_path(tool_id)
+            .map(Path::to_path_buf);
+        self.settings.set_tool_local_path(tool_id, path);
+        if let Err(err) = self.save_settings() {
+            self.settings.set_tool_local_path(tool_id, previous);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn find_in_discovery_dirs(&self, spec: &ToolSpec) -> Option<ExternalInstallation> {
+        let mut candidate_names = vec![spec.id()];
+        if let Some(slug) = spec.repo_slug().filter(|slug| *slug != spec.id()) {
+            candidate_names.push(slug);
+        }
+        find_repo_in_scan_dirs(self.settings.discovery_dirs(), &candidate_names).map(|path| {
+            ExternalInstallation {
+                path,
+                source: ExternalSource::DiscoveryDir,
+            }
+        })
     }
 
     pub fn set_sources_dir_override(&mut self, dir: Option<PathBuf>) -> Result<(), InstallError> {
@@ -381,6 +497,7 @@ impl LauncherWorkspace {
         self.installed.remove(tool_id);
         self.save_installed()?;
         self.settings.remove_auto_update(tool_id);
+        self.settings.remove_tool_local_path(tool_id);
         self.save_settings()?;
 
         let stale_icon_file = removed
@@ -444,10 +561,10 @@ fn normalize_override(path: Option<PathBuf>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{LauncherWorkspace, LoadMode};
-    use launcher_catalog::{ToolKind, ToolOrigin, ToolSpecDraft};
+    use launcher_catalog::{ExternalSource, InstalledRecord, ToolKind, ToolOrigin, ToolSpecDraft};
     use launcher_platform::{SystemBaseDirs, TargetOs};
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -600,5 +717,194 @@ mod tests {
             reopened.settings().sources_dir_override(),
             Some(persisted_sources.as_path())
         );
+    }
+
+    #[cfg(unix)]
+    fn create_dir_symlink(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).expect("create symlink");
+    }
+
+    #[cfg(windows)]
+    fn create_dir_symlink(target: &Path, link: &Path) {
+        std::os::windows::fs::symlink_dir(target, link).expect("create symlink");
+    }
+
+    fn open_isolated_workspace(root: &TempDir) -> LauncherWorkspace {
+        let base = sample_base(root);
+        let cfg = root.0.join("cfg");
+        LauncherWorkspace::open_for_base(
+            TargetOs::current(),
+            &base,
+            Some(cfg),
+            None,
+            LoadMode::Strict,
+        )
+        .expect("open workspace")
+    }
+
+    #[test]
+    fn manual_local_path_wins_and_missing_manual_path_does_not_fall_back() {
+        let root = TempDir::new("manual-path");
+        let mut ws = open_isolated_workspace(&root);
+        let manual_dir = root.0.join("my-principles");
+        let scan_dir = root.0.join("projects");
+        let scan_match = scan_dir.join("coding-principles");
+        fs::create_dir_all(&manual_dir).expect("create manual dir");
+        fs::create_dir_all(&scan_match).expect("create scan match");
+
+        ws.add_discovery_dir(scan_dir.clone())
+            .expect("add discovery dir");
+        ws.set_tool_local_path("coding-principles", Some(manual_dir.clone()))
+            .expect("set manual path");
+
+        let spec = ws
+            .catalog()
+            .find("coding-principles")
+            .expect("coding-principles exists")
+            .clone();
+        let detected = ws.detect_external_tool(&spec).expect("detect manual");
+        assert_eq!(detected.source, ExternalSource::ManualPath);
+        assert_eq!(detected.path, manual_dir);
+
+        let missing_dir = root.0.join("deleted-manual");
+        ws.set_tool_local_path("coding-principles", Some(missing_dir))
+            .expect("set missing manual path");
+        assert_eq!(
+            ws.detect_external_tool(&spec),
+            None,
+            "missing manual path must not fall back to discovery_dirs"
+        );
+    }
+
+    #[test]
+    fn auto_discovery_detects_external_knowledge_link_and_respects_toggle() {
+        let root = TempDir::new("kb-link-detect");
+        let mut ws = open_isolated_workspace(&root);
+        let external_repo = root.0.join("dev").join("coding-principles");
+        fs::create_dir_all(&external_repo).expect("create external repo");
+
+        let link_path = ws.paths().knowledge_link_path("coding-principles");
+        fs::create_dir_all(link_path.parent().expect("link parent")).expect("create kb dir");
+        create_dir_symlink(&external_repo, &link_path);
+
+        let spec = ws
+            .catalog()
+            .find("coding-principles")
+            .expect("coding-principles exists")
+            .clone();
+        let detected = ws.detect_external_tool(&spec).expect("detect kb link");
+        let expected_path = fs::canonicalize(&external_repo).expect("canonical external");
+        assert_eq!(detected.source, ExternalSource::KnowledgeLink);
+        assert_eq!(detected.path, expected_path);
+
+        let all = ws.detect_all_external_tools();
+        assert_eq!(all.get("coding-principles"), Some(&detected));
+
+        ws.set_auto_discovery(false)
+            .expect("disable auto discovery");
+        assert_eq!(ws.detect_external_tool(&spec), None);
+
+        let manual_dir = root.0.join("manual-override");
+        fs::create_dir_all(&manual_dir).expect("create manual dir");
+        ws.set_tool_local_path("coding-principles", Some(manual_dir.clone()))
+            .expect("set manual path");
+        let manual = ws
+            .detect_external_tool(&spec)
+            .expect("manual path still works with auto_discovery=false");
+        assert_eq!(manual.source, ExternalSource::ManualPath);
+        assert_eq!(manual.path, manual_dir);
+    }
+
+    #[test]
+    fn discovery_dirs_match_tool_id_and_repo_slug_and_managed_always_wins() {
+        let root = TempDir::new("discovery-slug");
+        let mut ws = open_isolated_workspace(&root);
+        let scan_dir = root.0.join("workspace");
+        let slug_match = scan_dir.join("custom-repo-slug");
+        let id_match = scan_dir.join("id-tool");
+        fs::create_dir_all(&slug_match).expect("create slug match");
+        fs::create_dir_all(&id_match).expect("create id match");
+
+        let mut slug_draft = custom_draft("slug-tool");
+        slug_draft.repo = "https://example.com/team/custom-repo-slug.git".to_owned();
+        slug_draft.kind = ToolKind::ScriptTool;
+        slug_draft.install_command = None;
+        slug_draft.binary = None;
+        let slug_spec = ws
+            .add_custom_tool(slug_draft, None)
+            .expect("add slug tool")
+            .spec;
+
+        let mut id_draft = custom_draft("id-tool");
+        id_draft.repo = "https://example.com/team/different-name.git".to_owned();
+        id_draft.kind = ToolKind::ScriptTool;
+        id_draft.install_command = None;
+        id_draft.binary = None;
+        let id_spec = ws
+            .add_custom_tool(id_draft, None)
+            .expect("add id tool")
+            .spec;
+
+        assert!(
+            ws.add_discovery_dir(scan_dir.clone())
+                .expect("add discovery dir")
+        );
+        assert!(
+            !ws.add_discovery_dir(scan_dir.clone())
+                .expect("duplicate discovery dir ignored")
+        );
+
+        let slug_detected = ws
+            .detect_external_tool(&slug_spec)
+            .expect("detect tool by repo slug");
+        assert_eq!(slug_detected.source, ExternalSource::DiscoveryDir);
+        assert_eq!(slug_detected.path, slug_match);
+
+        let id_detected = ws
+            .detect_external_tool(&id_spec)
+            .expect("detect tool by id");
+        assert_eq!(id_detected.source, ExternalSource::DiscoveryDir);
+        assert_eq!(id_detected.path, id_match);
+
+        let manual_dir = root.0.join("manual-slug-tool");
+        fs::create_dir_all(&manual_dir).expect("create manual dir");
+        ws.set_tool_local_path("slug-tool", Some(manual_dir))
+            .expect("set manual path");
+        ws.installed_mut().record(
+            "slug-tool",
+            InstalledRecord::new(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                1_700_000_000,
+                None,
+            ),
+        );
+        assert_eq!(
+            ws.detect_external_tool(&slug_spec),
+            None,
+            "managed install must win over manual path and discovery"
+        );
+
+        assert!(
+            ws.remove_discovery_dir(&scan_dir)
+                .expect("remove discovery dir")
+        );
+        assert_eq!(ws.detect_external_tool(&id_spec), None);
+    }
+
+    #[test]
+    fn delete_custom_tool_cleans_up_tool_local_path() {
+        let root = TempDir::new("delete-local-path");
+        let mut ws = open_isolated_workspace(&root);
+        let manual_dir = root.0.join("my-cli-local");
+        fs::create_dir_all(&manual_dir).expect("create manual dir");
+
+        ws.add_custom_tool(custom_draft("my-cli"), None)
+            .expect("add custom tool");
+        ws.set_tool_local_path("my-cli", Some(manual_dir))
+            .expect("set local path");
+        assert!(ws.settings().tool_local_path("my-cli").is_some());
+
+        ws.delete_custom_tool("my-cli").expect("delete custom tool");
+        assert!(ws.settings().tool_local_path("my-cli").is_none());
     }
 }

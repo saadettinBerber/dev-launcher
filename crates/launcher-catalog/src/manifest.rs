@@ -339,6 +339,10 @@ impl ToolSpec {
         resolve_git_url(&self.repo)
     }
 
+    pub fn repo_slug(&self) -> Option<&str> {
+        extract_repo_slug(&self.repo)
+    }
+
     pub fn effective_monogram(&self) -> String {
         if let Some(ToolIcon::Monogram { text }) = &self.icon {
             let trimmed = text.trim();
@@ -571,6 +575,40 @@ pub fn redact_url_credentials(text: &str) -> String {
 
     result.push_str(remaining);
     result
+}
+
+fn extract_repo_slug(repo: &str) -> Option<&str> {
+    let trimmed = repo.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let path_part = if let Some(after_scheme) = strip_url_scheme(trimmed) {
+        let is_file_url = trimmed
+            .as_bytes()
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file://"));
+        if is_file_url {
+            after_scheme
+        } else {
+            let (_, path) = after_scheme.split_once('/')?;
+            path
+        }
+    } else if is_scp_ssh_url(trimmed) {
+        let (_, after_at) = trimmed.split_once('@')?;
+        let (_, path) = after_at.split_once(':')?;
+        path
+    } else {
+        let (_, repo_name) = trimmed.split_once('/')?;
+        repo_name
+    };
+
+    let last_segment = path_part.rsplit('/').next()?;
+    let slug = last_segment.strip_suffix(".git").unwrap_or(last_segment);
+    if slug.is_empty() || slug == "." || slug == ".." {
+        return None;
+    }
+    Some(slug)
 }
 
 fn has_url_scheme(value: &str) -> bool {
@@ -1134,5 +1172,55 @@ kind = "cargo_bin"
         );
         assert_eq!(ToolKind::CustomCommand.as_str(), "custom_command");
         assert_eq!(ToolOrigin::BundledOverridden.as_str(), "bundled_overridden");
+    }
+
+    #[test]
+    fn extracts_repo_slug_from_shorthand_https_ssh_and_rejects_invalid() {
+        assert_eq!(super::extract_repo_slug("owner/my-repo"), Some("my-repo"));
+        assert_eq!(
+            super::extract_repo_slug("owner/my-repo.git"),
+            Some("my-repo")
+        );
+        assert_eq!(super::extract_repo_slug("owner/my-repo/"), Some("my-repo"));
+        assert_eq!(
+            super::extract_repo_slug("https://github.com/owner/my-repo.git"),
+            Some("my-repo")
+        );
+        assert_eq!(
+            super::extract_repo_slug("https://github.com/owner/my-repo/"),
+            Some("my-repo")
+        );
+        assert_eq!(
+            super::extract_repo_slug("https://gitlab.com/group/sub/my-repo.git/"),
+            Some("my-repo")
+        );
+        assert_eq!(
+            super::extract_repo_slug("git@github.com:owner/my-repo.git"),
+            Some("my-repo")
+        );
+        assert_eq!(
+            super::extract_repo_slug("git@bitbucket.org:team/my-repo"),
+            Some("my-repo")
+        );
+        assert_eq!(
+            super::extract_repo_slug("ssh://git@github.com:22/owner/my-repo.git"),
+            Some("my-repo")
+        );
+        assert_eq!(
+            super::extract_repo_slug("file:///tmp/repos/my-repo.git"),
+            Some("my-repo")
+        );
+        assert_eq!(super::extract_repo_slug(""), None);
+        assert_eq!(super::extract_repo_slug("   "), None);
+        assert_eq!(super::extract_repo_slug("owner/"), None);
+        assert_eq!(super::extract_repo_slug("single-segment"), None);
+        assert_eq!(super::extract_repo_slug("https://github.com/"), None);
+        assert_eq!(super::extract_repo_slug("owner/.git"), None);
+        assert_eq!(super::extract_repo_slug("owner/.."), None);
+        assert_eq!(super::extract_repo_slug("git@github.com:"), None);
+
+        let catalog = super::Catalog::bundled().expect("bundled catalog");
+        let kb = catalog.find("kb").expect("kb exists");
+        assert_eq!(kb.repo_slug(), Some("knowledge-bank"));
     }
 }

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -14,8 +14,9 @@ use gpui_kit::{
     div,
 };
 use launcher_catalog::{
-    Catalog, GitLsRemoteLookup, LauncherSettings, ThemePreference, ToolIcon, ToolKind, ToolOrigin,
-    ToolSpec, ToolStatus, ViewMode, evaluate_catalog, slugify_tool_id, validate_icon_source,
+    Catalog, ExternalInstallation, GitLsRemoteLookup, LauncherSettings, ThemePreference, ToolIcon,
+    ToolKind, ToolOrigin, ToolSpec, ToolStatus, ViewMode, evaluate_tool_status_with_external,
+    slugify_tool_id, validate_icon_source,
 };
 use launcher_installer::{
     InstallError, Installer, LauncherWorkspace, SystemCommandRunner, SystemPrerequisiteChecker,
@@ -88,6 +89,8 @@ pub struct LauncherApp {
     search_input: Entity<InputState>,
     hex_input: Entity<InputState>,
     sources_input: Entity<InputState>,
+    discovery_dir_input: Entity<InputState>,
+    discovery_error: Option<String>,
     hex_error: Option<String>,
     editor: ToolEditorState,
     editor_loaded: bool,
@@ -102,7 +105,12 @@ impl LauncherApp {
         let workspace = LauncherWorkspace::open_tolerant(None, None)
             .expect("system directories and bundled catalog should load");
         let prerequisites = workspace.check_prerequisites();
-        let mut runtimes = initial_runtimes(workspace.catalog().tools(), workspace.installed());
+        let external = workspace.detect_all_external_tools();
+        let mut runtimes = initial_runtimes(
+            workspace.catalog().tools(),
+            workspace.installed(),
+            &external,
+        );
         apply_prereq_warnings(workspace.catalog().tools(), &prerequisites, &mut runtimes);
 
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Araç ara…"));
@@ -124,6 +132,8 @@ impl LauncherApp {
                 .default_value(workspace.paths().sources_dir().display().to_string())
                 .placeholder("~/Library/Application Support/dev-launcher/sources")
         });
+        let discovery_dir_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("/Users/.../dev-workflow"));
 
         let editor = ToolEditorState::new(window, cx);
         let name_subscription = cx.subscribe_in(
@@ -184,6 +194,8 @@ impl LauncherApp {
             search_input,
             hex_input,
             sources_input,
+            discovery_dir_input,
+            discovery_error: None,
             hex_error: None,
             editor,
             editor_loaded: false,
@@ -422,6 +434,14 @@ impl LauncherApp {
         &self.sources_input
     }
 
+    pub fn discovery_dir_input(&self) -> &Entity<InputState> {
+        &self.discovery_dir_input
+    }
+
+    pub fn discovery_error(&self) -> Option<&str> {
+        self.discovery_error.as_deref()
+    }
+
     pub fn hex_error(&self) -> Option<&str> {
         self.hex_error.as_deref()
     }
@@ -460,6 +480,7 @@ impl LauncherApp {
         self.settings_section = section;
         self.active_screen = ActiveScreen::Settings;
         self.hex_error = None;
+        self.discovery_error = None;
         if section == SettingsSection::Tools && !self.editor_loaded {
             self.load_first_tool_into_editor(window, cx);
         }
@@ -492,7 +513,9 @@ impl LauncherApp {
                 .catalog()
                 .origin(first.id())
                 .unwrap_or(ToolOrigin::Bundled);
-            self.editor.load_tool(&first, origin, window, cx);
+            let local_path = self.workspace.settings().tool_local_path(first.id());
+            self.editor
+                .load_tool(&first, origin, local_path, window, cx);
             self.editor_loaded = true;
         } else {
             self.editor.start_new(window, cx);
@@ -514,7 +537,8 @@ impl LauncherApp {
             .catalog()
             .origin(tool_id)
             .unwrap_or(ToolOrigin::Bundled);
-        self.editor.load_tool(&spec, origin, window, cx);
+        let local_path = self.workspace.settings().tool_local_path(tool_id);
+        self.editor.load_tool(&spec, origin, local_path, window, cx);
         self.editor_loaded = true;
         cx.notify();
     }
@@ -583,6 +607,35 @@ impl LauncherApp {
         cx.notify();
     }
 
+    pub fn pick_editor_local_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some("Yerel kurulum yolu seç".into()),
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                weak.update_in(cx, |this, window, cx| {
+                    this.editor.set_local_path_override(Some(&path), window, cx);
+                    this.editor.error = None;
+                    this.editor.notice = None;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub fn clear_editor_local_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.set_local_path_override(None, window, cx);
+        self.editor.notice = None;
+        cx.notify();
+    }
+
     pub fn save_editor_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editing_id) = self.editor.mode.editing_tool_id()
             && self.runtime_for(editing_id).building
@@ -631,16 +684,42 @@ impl LauncherApp {
         }
 
         let saved_id = outcome.spec.id().to_owned();
+        let local_path_override = self.editor.local_path_override(cx);
+        let prev_local_path = self
+            .workspace
+            .settings()
+            .tool_local_path(&saved_id)
+            .map(Path::to_path_buf);
+        let local_path_changed = prev_local_path != local_path_override;
+        if local_path_changed
+            && let Err(err) = self
+                .workspace
+                .set_tool_local_path(&saved_id, local_path_override)
+        {
+            self.editor.error = Some(err.to_string());
+            cx.notify();
+            return;
+        }
+
         self.sync_runtimes_to_catalog();
-        if outcome.repo_or_branch_changed
+        if local_path_changed {
+            self.refresh_external_detections();
+        }
+        if (outcome.repo_or_branch_changed || local_path_changed)
             && let Some(rt) = self.runtimes.get_mut(&saved_id)
             && !rt.building
         {
             rt.last_error = None;
         }
 
-        self.editor
-            .load_tool(&outcome.spec, outcome.origin, window, cx);
+        let current_local_path = self.workspace.settings().tool_local_path(&saved_id);
+        self.editor.load_tool(
+            &outcome.spec,
+            outcome.origin,
+            current_local_path,
+            window,
+            cx,
+        );
         self.editor.notice = Some("Kaydedildi.".to_owned());
         self.rescan_prerequisites(cx);
         if outcome.repo_or_branch_changed {
@@ -679,7 +758,9 @@ impl LauncherApp {
             .catalog()
             .origin(&tool_id)
             .unwrap_or(ToolOrigin::Bundled);
-        self.editor.load_tool(&outcome.spec, origin, window, cx);
+        let local_path = self.workspace.settings().tool_local_path(&tool_id);
+        self.editor
+            .load_tool(&outcome.spec, origin, local_path, window, cx);
         self.editor.notice = Some("Varsayılan ayarlara dönüldü.".to_owned());
         self.rescan_prerequisites(cx);
         self.check_all_tools(cx);
@@ -750,7 +831,22 @@ impl LauncherApp {
     }
 
     fn sync_runtimes_to_catalog(&mut self) {
-        let fresh = initial_runtimes(self.workspace.catalog().tools(), self.workspace.installed());
+        let has_new_tool = self
+            .workspace
+            .catalog()
+            .tools()
+            .iter()
+            .any(|spec| !self.runtimes.contains_key(spec.id()));
+        let external = if has_new_tool {
+            self.workspace.detect_all_external_tools()
+        } else {
+            BTreeMap::new()
+        };
+        let fresh = initial_runtimes(
+            self.workspace.catalog().tools(),
+            self.workspace.installed(),
+            &external,
+        );
         let mut next_runtimes = BTreeMap::new();
         for spec in self.workspace.catalog().tools() {
             let id = spec.id();
@@ -766,6 +862,28 @@ impl LauncherApp {
             &self.prerequisites,
             &mut self.runtimes,
         );
+    }
+
+    fn refresh_external_detections(&mut self) {
+        let external = self.workspace.detect_all_external_tools();
+        for spec in self.workspace.catalog().tools() {
+            let id = spec.id();
+            if self.workspace.installed().get(id).is_some() {
+                continue;
+            }
+            if let Some(rt) = self.runtimes.get_mut(id)
+                && !rt.building
+            {
+                let next_status = external.get(id).map_or(
+                    ToolStatus::NotInstalled,
+                    ExternalInstallation::to_tool_status,
+                );
+                if rt.status != next_status {
+                    rt.last_error = None;
+                    rt.status = next_status;
+                }
+            }
+        }
     }
 
     fn cleanup_stale_icon(&self, file_name: &str, cx: &mut Context<Self>) {
@@ -936,6 +1054,118 @@ impl LauncherApp {
         cx.notify();
     }
 
+    pub fn toggle_auto_discovery(&mut self, cx: &mut Context<Self>) {
+        let next = !self.workspace.settings().auto_discovery();
+        match self.workspace.set_auto_discovery(next) {
+            Ok(()) => {
+                self.discovery_error = None;
+                self.refresh_external_detections();
+                self.push_log(
+                    "sistem",
+                    LogLevel::Info,
+                    if next {
+                        "Otomatik keşif etkinleştirildi."
+                    } else {
+                        "Otomatik keşif devre dışı bırakıldı."
+                    },
+                );
+            }
+            Err(err) => {
+                let message = err.to_string();
+                self.discovery_error = Some(message.clone());
+                self.push_log("sistem", LogLevel::Error, &message);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn add_discovery_dir_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.discovery_dir_input.read(cx).value().to_string();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.discovery_error = Some("Tarama klasörü yolu boş olamaz.".to_owned());
+            cx.notify();
+            return;
+        }
+        self.add_discovery_dir(PathBuf::from(trimmed), Some(window), cx);
+    }
+
+    pub fn pick_discovery_dir(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Tarama klasörü seç".into()),
+        });
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                weak.update(cx, |this, cx| {
+                    this.add_discovery_dir(path, None, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn add_discovery_dir(
+        &mut self,
+        dir: PathBuf,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let display = dir.display().to_string();
+        match self.workspace.add_discovery_dir(dir) {
+            Ok(added) => {
+                self.discovery_error = None;
+                if let Some(win) = window {
+                    self.discovery_dir_input
+                        .update(cx, |input, cx| input.set_value("", win, cx));
+                }
+                if added {
+                    self.refresh_external_detections();
+                    self.push_log(
+                        "sistem",
+                        LogLevel::Info,
+                        &format!("Tarama klasörü eklendi: {display}"),
+                    );
+                }
+            }
+            Err(err) => {
+                let message = err.to_string();
+                self.discovery_error = Some(message.clone());
+                self.push_log("sistem", LogLevel::Error, &message);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn remove_discovery_dir(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        let display = dir.display().to_string();
+        match self.workspace.remove_discovery_dir(dir) {
+            Ok(removed) => {
+                self.discovery_error = None;
+                if removed {
+                    self.refresh_external_detections();
+                    self.push_log(
+                        "sistem",
+                        LogLevel::Info,
+                        &format!("Tarama klasörü kaldırıldı: {display}"),
+                    );
+                }
+            }
+            Err(err) => {
+                let message = err.to_string();
+                self.discovery_error = Some(message.clone());
+                self.push_log("sistem", LogLevel::Error, &message);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn rescan_prerequisites(&mut self, cx: &mut Context<Self>) {
         self.prerequisites = self.workspace.check_prerequisites();
         apply_prereq_warnings(
@@ -956,8 +1186,21 @@ impl LauncherApp {
 
         let catalog = self.workspace.catalog().clone();
         let installed = self.workspace.installed().clone();
+        let external = self.workspace.detect_all_external_tools();
         let work = cx.background_spawn(async move {
-            evaluate_catalog(&catalog, &installed, &GitLsRemoteLookup)
+            catalog
+                .tools()
+                .iter()
+                .map(|spec| {
+                    let status = evaluate_tool_status_with_external(
+                        spec,
+                        &installed,
+                        external.get(spec.id()),
+                        &GitLsRemoteLookup,
+                    );
+                    (spec.id().to_owned(), status)
+                })
+                .collect::<Vec<_>>()
         });
 
         let weak = cx.entity().downgrade();
@@ -968,7 +1211,9 @@ impl LauncherApp {
                 this.last_check_label = current_clock_label();
                 let mut auto_targets = Vec::new();
                 for (id, status) in results {
-                    if this.workspace.catalog().find(&id).is_none() {
+                    if this.workspace.catalog().find(&id).is_none()
+                        || this.workspace.installed().get(&id).is_none()
+                    {
                         continue;
                     }
                     let is_update = matches!(status, ToolStatus::UpdateAvailable { .. });
@@ -981,6 +1226,7 @@ impl LauncherApp {
                         auto_targets.push(id);
                     }
                 }
+                this.refresh_external_detections();
                 apply_prereq_warnings(
                     this.workspace.catalog().tools(),
                     &this.prerequisites,

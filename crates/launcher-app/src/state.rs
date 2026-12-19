@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
+use std::path::{Component, Path};
 
 use gpui_kit::Hsla;
-use launcher_catalog::{InstalledState, ToolKind, ToolSpec, ToolStatus};
+use launcher_catalog::{
+    ExternalInstallation, ExternalSource, InstalledState, ToolKind, ToolSpec, ToolStatus,
+};
 use launcher_self_update::{UpToDateChannel, UpdateChannel};
 
 use crate::theme::ThemePalette;
@@ -174,7 +177,7 @@ impl SettingsSection {
         match self {
             Self::Appearance => "Görünüm ve Renk",
             Self::Tools => "Araçlar ve Katalog",
-            Self::Sources => "Kaynak Dizini",
+            Self::Sources => "Kaynak ve Keşif",
             Self::AutoUpdate => "Otomatik Güncelleme",
             Self::Prerequisites => "Sistem Önkoşulları",
             Self::About => "Hakkında",
@@ -186,6 +189,7 @@ impl SettingsSection {
 pub enum ToolBadgeKind {
     UpToDate,
     UpdateAvailable,
+    External,
     Building,
     NotInstalled,
     MissingPrereq,
@@ -197,6 +201,7 @@ impl ToolBadgeKind {
         match self {
             Self::UpToDate => "GÜNCEL",
             Self::UpdateAvailable => "GÜNCELLEME VAR",
+            Self::External => "HARİCİ",
             Self::Building => "DERLENİYOR",
             Self::NotInstalled => "KURULU DEĞİL",
             Self::MissingPrereq => "ÖNKOŞUL EKSİK",
@@ -208,6 +213,7 @@ impl ToolBadgeKind {
         match self {
             Self::UpToDate => palette.status_success,
             Self::UpdateAvailable => palette.status_warning,
+            Self::External => palette.status_info,
             Self::Building => palette.accent_text,
             Self::NotInstalled => palette.text_secondary,
             Self::MissingPrereq | Self::Error => palette.status_error,
@@ -218,7 +224,7 @@ impl ToolBadgeKind {
         match self {
             Self::UpdateAvailable | Self::NotInstalled => ButtonKind::Solid,
             Self::MissingPrereq | Self::Error => ButtonKind::DangerOutline,
-            Self::Building | Self::UpToDate => ButtonKind::Inset,
+            Self::External | Self::Building | Self::UpToDate => ButtonKind::Inset,
         }
     }
 }
@@ -258,6 +264,7 @@ impl ToolRuntime {
         match self.status {
             ToolStatus::UpToDate { .. } => ToolBadgeKind::UpToDate,
             ToolStatus::UpdateAvailable { .. } => ToolBadgeKind::UpdateAvailable,
+            ToolStatus::External { .. } => ToolBadgeKind::External,
             ToolStatus::NotInstalled => ToolBadgeKind::NotInstalled,
             ToolStatus::CheckFailed { .. } => ToolBadgeKind::Error,
         }
@@ -268,6 +275,7 @@ impl ToolRuntime {
             self.status,
             ToolStatus::UpToDate { .. }
                 | ToolStatus::UpdateAvailable { .. }
+                | ToolStatus::External { .. }
                 | ToolStatus::CheckFailed {
                     installed_sha: Some(_),
                     ..
@@ -285,6 +293,7 @@ impl ToolRuntime {
             ToolBadgeKind::Error => "Yeniden Dene",
             ToolBadgeKind::MissingPrereq => "Yeniden Tara",
             ToolBadgeKind::UpdateAvailable => "Güncelle",
+            ToolBadgeKind::External => "Yönetime Al",
             ToolBadgeKind::NotInstalled => "Kur",
             ToolBadgeKind::UpToDate => match kind {
                 ToolKind::KnowledgeRepo => "Eşitle",
@@ -315,6 +324,7 @@ impl ToolRuntime {
                 installed_sha: Some(sha),
                 ..
             } => short_sha(sha),
+            ToolStatus::External { .. } => "Harici".to_owned(),
             ToolStatus::NotInstalled | ToolStatus::CheckFailed { .. } => "–".to_owned(),
         }
     }
@@ -339,6 +349,14 @@ impl ToolRuntime {
             ToolStatus::UpdateAvailable { remote_sha, .. } => {
                 (format!("Yeni  ·  {}", short_sha(remote_sha)), true)
             }
+            ToolStatus::External { path, source } => (
+                format!(
+                    "{}  ·  {}",
+                    external_source_label(*source),
+                    short_display_path(path)
+                ),
+                false,
+            ),
             ToolStatus::CheckFailed {
                 installed_sha: Some(sha),
                 ..
@@ -347,6 +365,71 @@ impl ToolRuntime {
                 ("Kurulu değil".to_owned(), false)
             }
         }
+    }
+}
+
+pub fn external_source_label(source: ExternalSource) -> &'static str {
+    match source {
+        ExternalSource::ManualPath => "Elle yol",
+        ExternalSource::KnowledgeLink => "Bağlantı",
+        ExternalSource::SystemBinary => "Sistem",
+        ExternalSource::DiscoveryDir => "Klasör",
+    }
+}
+
+pub fn short_display_path(path: &Path) -> String {
+    const MAX_DISPLAY_CHARS: usize = 28;
+    const MAX_SINGLE_SEGMENT_CHARS: usize = 24;
+
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(segment) => Some(segment.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+
+    if parts.is_empty() {
+        let rendered = path.display().to_string();
+        return if rendered.is_empty() {
+            "–".to_owned()
+        } else {
+            rendered
+        };
+    }
+
+    let candidate = if parts.len() > 2 {
+        format!("…/{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    } else if path.is_absolute() {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    };
+
+    if candidate.chars().count() <= MAX_DISPLAY_CHARS {
+        return candidate;
+    }
+
+    let last = &parts[parts.len() - 1];
+    let has_parent = parts.len() > 1 || path.is_absolute();
+    let short_last = if last.chars().count() > MAX_SINGLE_SEGMENT_CHARS {
+        let tail: String = last
+            .chars()
+            .rev()
+            .take(MAX_SINGLE_SEGMENT_CHARS - 2)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        format!("…{tail}")
+    } else {
+        last.clone()
+    };
+
+    if has_parent && !short_last.starts_with('…') {
+        format!("…/{short_last}")
+    } else {
+        short_last
     }
 }
 
@@ -481,6 +564,7 @@ pub fn compute_counts(
 pub fn initial_runtimes(
     tools: &[ToolSpec],
     installed: &InstalledState,
+    external: &BTreeMap<String, ExternalInstallation>,
 ) -> BTreeMap<String, ToolRuntime> {
     let mut map = BTreeMap::new();
     for spec in tools {
@@ -488,7 +572,10 @@ pub fn initial_runtimes(
             Some(record) => ToolStatus::UpToDate {
                 commit_sha: record.commit_sha().to_owned(),
             },
-            None => ToolStatus::NotInstalled,
+            None => external.get(spec.id()).map_or(
+                ToolStatus::NotInstalled,
+                ExternalInstallation::to_tool_status,
+            ),
         };
         map.insert(
             spec.id().to_owned(),
@@ -505,13 +592,18 @@ pub fn initial_runtimes(
 mod tests {
     use super::{
         SELF_UPDATE_TOOL_ID, SelfUpdateUiState, ToolBadgeKind, ToolFilter, ToolRuntime,
-        compute_counts, format_build_version, format_update_source, is_log_tool_active,
-        matches_search, short_sha,
+        compute_counts, format_build_version, format_update_source, initial_runtimes,
+        is_log_tool_active, matches_search, short_display_path, short_sha,
     };
     use crate::theme::ThemePalette;
-    use launcher_catalog::{Catalog, ToolKind, ToolStatus};
+    use crate::widgets::ButtonKind;
+    use launcher_catalog::{
+        Catalog, ExternalInstallation, ExternalSource, InstalledRecord, InstalledState, ToolKind,
+        ToolStatus,
+    };
     use launcher_self_update::{ReleaseFallbackReason, UpToDateChannel, UpdateChannel};
     use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
 
     const SHA_OLD: &str = "8c12e04aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SHA_NEW: &str = "d91b7a2bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -636,5 +728,123 @@ mod tests {
             &runtimes,
             &SelfUpdateUiState::Updating(channel)
         ));
+    }
+
+    #[test]
+    fn external_tool_badge_filters_and_action_match_contract() {
+        let palette = ThemePalette::resolve(launcher_catalog::ThemePreference::Dark, "blue", true);
+        let rt = ToolRuntime {
+            status: ToolStatus::External {
+                path: PathBuf::from("/Users/dev/projects/dev-workflow/kb"),
+                source: ExternalSource::DiscoveryDir,
+            },
+            ..ToolRuntime::default()
+        };
+
+        assert_eq!(rt.badge(), ToolBadgeKind::External);
+        assert_eq!(rt.badge().label(), "HARİCİ");
+        assert_eq!(rt.badge().color(&palette), palette.status_info);
+        assert_eq!(rt.badge().action_button_kind(), ButtonKind::Inset);
+        assert!(rt.is_installed());
+        assert!(!rt.has_update());
+        assert!(rt.matches_filter(ToolFilter::Installed));
+        assert!(!rt.matches_filter(ToolFilter::Missing));
+        assert!(!rt.matches_filter(ToolFilter::Updates));
+        assert_eq!(rt.primary_action_label(ToolKind::CargoBin), "Yönetime Al");
+        assert_eq!(rt.commit_summary(), "Harici");
+    }
+
+    #[test]
+    fn card_commit_line_formats_each_external_source_and_shortens_paths() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let spec = catalog.find("kb").expect("kb exists");
+        let cases = [
+            (
+                ExternalSource::ManualPath,
+                "/Users/dev/custom/my-tools/kb",
+                "Elle yol  ·  …/my-tools/kb",
+            ),
+            (
+                ExternalSource::KnowledgeLink,
+                "/Users/dev/.local/share/knowledge-bank/principles",
+                "Bağlantı  ·  …/knowledge-bank/principles",
+            ),
+            (
+                ExternalSource::SystemBinary,
+                "/opt/homebrew/bin/kb",
+                "Sistem  ·  …/bin/kb",
+            ),
+            (
+                ExternalSource::DiscoveryDir,
+                "/Users/dev/projects/dev-workflow/kb",
+                "Klasör  ·  …/dev-workflow/kb",
+            ),
+        ];
+
+        for (source, path, expected) in cases {
+            let rt = ToolRuntime {
+                status: ToolStatus::External {
+                    path: PathBuf::from(path),
+                    source,
+                },
+                ..ToolRuntime::default()
+            };
+            assert_eq!(rt.card_commit_line(spec), (expected.to_owned(), false));
+        }
+
+        let long_path = Path::new("/Users/dev/tools/super-extraordinarily-long-binary-name");
+        let shortened = short_display_path(long_path);
+        assert!(shortened.starts_with('…'));
+        assert!(shortened.chars().count() <= 28);
+        assert_eq!(short_display_path(Path::new("kb")), "kb");
+        assert_eq!(short_display_path(Path::new("/kb")), "/kb");
+    }
+
+    #[test]
+    fn initial_runtimes_marks_unmanaged_external_tools_and_keeps_managed_tools() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let mut installed = InstalledState::default();
+        installed.record("kb", InstalledRecord::new(SHA_OLD, 1_700_000_000, None));
+        let mut external = BTreeMap::new();
+        external.insert(
+            "kb".to_owned(),
+            ExternalInstallation {
+                path: PathBuf::from("/tmp/kb-external"),
+                source: ExternalSource::ManualPath,
+            },
+        );
+        external.insert(
+            "notion-page".to_owned(),
+            ExternalInstallation {
+                path: PathBuf::from("/tmp/notion-page"),
+                source: ExternalSource::DiscoveryDir,
+            },
+        );
+
+        let runtimes = initial_runtimes(catalog.tools(), &installed, &external);
+
+        assert_eq!(
+            runtimes.get("kb").expect("kb runtime").status,
+            ToolStatus::UpToDate {
+                commit_sha: SHA_OLD.to_owned(),
+            }
+        );
+        assert_eq!(
+            runtimes
+                .get("notion-page")
+                .expect("notion-page runtime")
+                .status,
+            ToolStatus::External {
+                path: PathBuf::from("/tmp/notion-page"),
+                source: ExternalSource::DiscoveryDir,
+            }
+        );
+        assert_eq!(
+            runtimes
+                .get("clean-skillcraft")
+                .expect("clean-skillcraft runtime")
+                .status,
+            ToolStatus::NotInstalled
+        );
     }
 }

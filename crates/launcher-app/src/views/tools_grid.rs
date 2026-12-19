@@ -106,6 +106,8 @@ fn render_tool_card(
         palette.accent_text
     } else if highlight_commit {
         palette.status_warning
+    } else if badge_kind == ToolBadgeKind::External {
+        palette.status_info
     } else if runtime.is_installed() {
         palette.status_success
     } else {

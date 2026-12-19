@@ -20,6 +20,9 @@ pub(crate) struct ConfigDto {
     pub view_mode: &'static str,
     pub accent: String,
     pub auto_update: BTreeMap<String, bool>,
+    pub auto_discovery: bool,
+    pub discovery_dirs: Vec<String>,
+    pub tool_local_paths: BTreeMap<String, String>,
 }
 
 pub(crate) fn run_config_get(
@@ -59,6 +62,13 @@ pub(crate) fn run_config_get(
         writeln!(env.stdout, "theme:                 {}", dto.theme).map_err(io_err)?;
         writeln!(env.stdout, "view_mode:             {}", dto.view_mode).map_err(io_err)?;
         writeln!(env.stdout, "accent:                {}", dto.accent).map_err(io_err)?;
+        writeln!(env.stdout, "auto_discovery:        {}", dto.auto_discovery).map_err(io_err)?;
+        for dir in &dto.discovery_dirs {
+            writeln!(env.stdout, "discovery_dir:         {dir}").map_err(io_err)?;
+        }
+        for (id, path) in &dto.tool_local_paths {
+            writeln!(env.stdout, "tool_local_path.{id}: {path}").map_err(io_err)?;
+        }
         for (id, enabled) in &dto.auto_update {
             writeln!(env.stdout, "auto_update.{id}: {enabled}").map_err(io_err)?;
         }
@@ -80,10 +90,22 @@ pub(crate) fn run_config_set(
             hint: Some("Use --reset-sources-dir to restore the default path.".to_owned()),
         });
     }
-    for (id, _) in &args.auto_update {
-        if workspace.catalog().find(id).is_none() {
-            return Err(CatalogError::ToolNotFound(id.clone()).into());
+    for dir in &args.add_discovery_dir {
+        if dir.as_os_str().is_empty() || dir.to_string_lossy().trim().is_empty() {
+            return Err(CliError::InvalidArgument {
+                message: "--add-discovery-dir cannot be empty".to_owned(),
+                hint: Some("Provide a valid directory path to scan.".to_owned()),
+            });
         }
+    }
+    for (id, _) in &args.auto_update {
+        ensure_tool_exists(workspace, id)?;
+    }
+    for (id, _) in &args.tool_local_path {
+        ensure_tool_exists(workspace, id)?;
+    }
+    for id in &args.clear_tool_local_path {
+        ensure_tool_exists(workspace, id)?;
     }
 
     for (id, enabled) in &args.auto_update {
@@ -96,6 +118,23 @@ pub(crate) fn run_config_set(
         workspace
             .settings_mut()
             .set_clean_target_after_build(clean_target);
+    }
+    if let Some(enabled) = args.auto_discovery {
+        workspace.settings_mut().set_auto_discovery(enabled);
+    }
+    for dir in &args.add_discovery_dir {
+        workspace.settings_mut().add_discovery_dir(dir.clone());
+    }
+    for dir in &args.remove_discovery_dir {
+        workspace.settings_mut().remove_discovery_dir(dir);
+    }
+    for (id, path) in &args.tool_local_path {
+        workspace
+            .settings_mut()
+            .set_tool_local_path(id, Some(path.clone()));
+    }
+    for id in &args.clear_tool_local_path {
+        workspace.settings_mut().remove_tool_local_path(id);
     }
 
     if args.reset_sources_dir {
@@ -111,6 +150,13 @@ pub(crate) fn run_config_set(
         write_json_success(env.stdout, "config set", &dto).map_err(io_err)?;
     } else {
         writeln!(env.stdout, "Settings saved.").map_err(io_err)?;
+    }
+    Ok(())
+}
+
+fn ensure_tool_exists(workspace: &LauncherWorkspace, id: &str) -> Result<(), CliError> {
+    if workspace.catalog().find(id).is_none() {
+        return Err(CatalogError::ToolNotFound(id.to_owned()).into());
     }
     Ok(())
 }
@@ -138,6 +184,17 @@ fn build_config_dto(workspace: &LauncherWorkspace) -> ConfigDto {
         view_mode,
         accent: settings.accent().to_owned(),
         auto_update: settings.auto_update_entries().clone(),
+        auto_discovery: settings.auto_discovery(),
+        discovery_dirs: settings
+            .discovery_dirs()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+        tool_local_paths: settings
+            .tool_local_paths()
+            .iter()
+            .map(|(id, path)| (id.clone(), path.display().to_string()))
+            .collect(),
     }
 }
 

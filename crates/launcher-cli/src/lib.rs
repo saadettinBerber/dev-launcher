@@ -489,4 +489,215 @@ mod tests {
         );
         assert_eq!(code, ExitStatusCode::OK);
     }
+
+    #[test]
+    fn config_supports_discovery_and_manual_local_paths() {
+        let root = TempDir::new("config-discovery");
+        let scan_dir = root.0.join("scan");
+        let local_kb = root.0.join("local-kb");
+        fs::create_dir_all(&scan_dir).expect("create scan dir");
+        fs::create_dir_all(&local_kb).expect("create local kb dir");
+        let scan_str = scan_dir.to_string_lossy().into_owned();
+        let kb_assignment = format!("coding-principles={}", local_kb.display());
+
+        let (code, _, _) = run_json(
+            &[
+                "dev-launcher-cli",
+                "--json",
+                "config",
+                "set",
+                "--auto-discovery",
+                "false",
+                "--add-discovery-dir",
+                &scan_str,
+                "--tool-local-path",
+                &kb_assignment,
+            ],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::OK);
+
+        let (code, cfg_json, _) = run_json(
+            &["dev-launcher-cli", "--json", "config", "get"],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::OK);
+        assert_eq!(cfg_json["data"]["auto_discovery"], false);
+        assert_eq!(cfg_json["data"]["discovery_dirs"][0], scan_str);
+        assert_eq!(
+            cfg_json["data"]["tool_local_paths"]["coding-principles"],
+            local_kb.display().to_string()
+        );
+
+        let (code, _, _) = run_json(
+            &[
+                "dev-launcher-cli",
+                "--json",
+                "config",
+                "set",
+                "--remove-discovery-dir",
+                &scan_str,
+                "--clear-tool-local-path",
+                "coding-principles",
+                "--auto-discovery",
+                "true",
+            ],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::OK);
+
+        let (code, cfg_after, _) = run_json(
+            &["dev-launcher-cli", "--json", "config", "get"],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::OK);
+        assert_eq!(cfg_after["data"]["auto_discovery"], true);
+        assert!(
+            cfg_after["data"]["discovery_dirs"]
+                .as_array()
+                .expect("array")
+                .is_empty()
+        );
+        assert!(
+            cfg_after["data"]["tool_local_paths"]
+                .as_object()
+                .expect("object")
+                .is_empty()
+        );
+
+        let (code, bad_dir, _) = run_json(
+            &[
+                "dev-launcher-cli",
+                "--json",
+                "config",
+                "set",
+                "--add-discovery-dir",
+                "   ",
+            ],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::USAGE_OR_VALIDATION);
+        assert_eq!(bad_dir["error"]["code"], "invalid_arguments");
+
+        let (code, unknown_clear, _) = run_json(
+            &[
+                "dev-launcher-cli",
+                "--json",
+                "config",
+                "set",
+                "--clear-tool-local-path",
+                "does-not-exist",
+            ],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::NOT_FOUND);
+        assert_eq!(unknown_clear["error"]["code"], "tool_not_found");
+    }
+
+    #[test]
+    fn list_show_status_and_update_handle_external_tools() {
+        let root = TempDir::new("external-query");
+        let local_principles = root.0.join("coding-principles");
+        fs::create_dir_all(&local_principles).expect("create local dir");
+        let local_str = local_principles.display().to_string();
+        let assignment = format!("coding-principles={local_str}");
+
+        let (code, _, _) = run_json(
+            &[
+                "dev-launcher-cli",
+                "--json",
+                "config",
+                "set",
+                "--auto-discovery",
+                "false",
+                "--tool-local-path",
+                &assignment,
+            ],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::OK);
+
+        let (code, installed_list, _) = run_json(
+            &[
+                "dev-launcher-cli",
+                "--json",
+                "list",
+                "--filter",
+                "installed",
+            ],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::OK);
+        let installed_items = installed_list["data"].as_array().expect("array");
+        assert_eq!(installed_items.len(), 1);
+        assert_eq!(installed_items[0]["id"], "coding-principles");
+        assert_eq!(installed_items[0]["installed"], true);
+        assert!(installed_items[0]["installed_sha"].is_null());
+        assert_eq!(installed_items[0]["external_source"], "manual_path");
+        assert_eq!(installed_items[0]["external_path"], local_str);
+
+        let (code, missing_list, _) = run_json(
+            &["dev-launcher-cli", "--json", "list", "--filter", "missing"],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::OK);
+        assert!(
+            missing_list["data"]
+                .as_array()
+                .expect("array")
+                .iter()
+                .all(|item| item["id"] != "coding-principles")
+        );
+
+        let (code, show_json, _) = run_json(
+            &["dev-launcher-cli", "--json", "show", "coding-principles"],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::OK);
+        assert_eq!(show_json["data"]["installed"], true);
+        assert!(show_json["data"]["installed_sha"].is_null());
+        assert_eq!(show_json["data"]["external_path"], local_str);
+        assert_eq!(show_json["data"]["external_source"], "manual_path");
+
+        let (code, status_json, _) = run_json(
+            &["dev-launcher-cli", "--json", "status", "coding-principles"],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::OK);
+        assert_eq!(status_json["data"][0]["status"], "external");
+        assert_eq!(status_json["data"][0]["external_path"], local_str);
+        assert_eq!(status_json["data"][0]["external_source"], "manual_path");
+
+        let (code, update_json, _) = run_json(
+            &["dev-launcher-cli", "--json", "update", "coding-principles"],
+            &root,
+            SHA_A,
+            "",
+        );
+        assert_eq!(code, ExitStatusCode::OK);
+        assert_eq!(update_json["data"]["status"], "external_skipped");
+        assert_eq!(update_json["data"]["install_path"], local_str);
+    }
 }

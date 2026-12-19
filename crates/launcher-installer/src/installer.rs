@@ -5,7 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use launcher_catalog::{InstalledRecord, InstalledState, ToolKind, ToolSpec};
 use launcher_platform::{
-    LauncherPaths, check_prerequisites, remove_directory_link, sync_directory_link,
+    LauncherPaths, check_prerequisites, is_path_inside, remove_directory_link,
+    resolve_symlink_target, sync_directory_link,
 };
 
 use crate::error::InstallError;
@@ -167,9 +168,7 @@ impl<'a> Installer<'a> {
 
         if spec.kind() == ToolKind::KnowledgeRepo {
             let link_path = self.paths.knowledge_link_path(spec.id());
-            if remove_directory_link(&link_path)? {
-                on_log(&format!("Removed link {}", link_path.display()));
-            }
+            remove_managed_knowledge_link(&link_path, self.paths.sources_dir(), on_log)?;
         }
 
         if remove_source && source_dir.exists() {
@@ -352,6 +351,40 @@ impl<'a> Installer<'a> {
             self.paths.bin_dir().join(binary_name)
         }
     }
+}
+
+fn remove_managed_knowledge_link(
+    link_path: &Path,
+    sources_dir: &Path,
+    on_log: &mut dyn FnMut(&str),
+) -> Result<(), InstallError> {
+    let metadata = match fs::symlink_metadata(link_path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(InstallError::Io {
+                path: link_path.to_path_buf(),
+                source,
+            });
+        }
+    };
+
+    if metadata.file_type().is_symlink() {
+        let is_managed = resolve_symlink_target(link_path)
+            .is_some_and(|target| is_path_inside(&target, sources_dir));
+        if !is_managed {
+            on_log(&format!(
+                "Skipping removal of external link {}",
+                link_path.display()
+            ));
+            return Ok(());
+        }
+    }
+
+    if remove_directory_link(link_path)? {
+        on_log(&format!("Removed link {}", link_path.display()));
+    }
+    Ok(())
 }
 
 fn resolve_working_dir(

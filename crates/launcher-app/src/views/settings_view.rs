@@ -103,7 +103,7 @@ pub fn render_settings_view(
         SettingsSection::About => render_about_section(app, palette, cx),
     };
 
-    let content = div()
+    let mut content = div()
         .id("settings-scroll-body")
         .flex_1()
         .h_full()
@@ -114,6 +114,13 @@ pub fn render_settings_view(
         .flex_col()
         .gap(px(16.0))
         .child(settings_card(palette, section_body));
+
+    if active_section == SettingsSection::Sources {
+        content = content.child(settings_card(
+            palette,
+            render_discovery_section(app, palette, cx),
+        ));
+    }
 
     div()
         .w_full()
@@ -426,6 +433,163 @@ fn render_sources_section(
                     },
                 )),
         )
+}
+
+fn render_discovery_section(
+    app: &LauncherApp,
+    palette: &ThemePalette,
+    cx: &mut Context<LauncherApp>,
+) -> Div {
+    let auto_discovery = app.settings().auto_discovery();
+    let e_toggle = cx.entity().clone();
+    let e_browse = cx.entity().clone();
+    let e_add = cx.entity().clone();
+
+    let mut dir_list = div().w_full().flex().flex_col().gap(px(6.0));
+    let discovery_dirs = app.settings().discovery_dirs();
+    if discovery_dirs.is_empty() {
+        dir_list = dir_list.child(
+            div()
+                .w_full()
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(4.0))
+                .bg(palette.surface_inset)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .text_size(px(12.0))
+                .text_color(palette.text_secondary)
+                .child("/Users/.../dev-workflow gibi proje köklerini ekleyebilirsin."),
+        );
+    } else {
+        for (idx, dir) in discovery_dirs.iter().enumerate() {
+            let dir_to_remove = dir.clone();
+            let dir_display = dir.display().to_string();
+            let e_remove = cx.entity().clone();
+            dir_list = dir_list.child(
+                div()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(4.0))
+                    .bg(palette.surface_inset)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .text_color(palette.text_primary)
+                            .overflow_hidden()
+                            .child(dir_display),
+                    )
+                    .child(action_button(
+                        gpui_kit::ElementId::Name(format!("btn-remove-discovery-{idx}").into()),
+                        "Kaldır",
+                        ButtonKind::Ghost,
+                        palette,
+                        move |_, cx| {
+                            e_remove.update(cx, |this, cx| {
+                                this.remove_discovery_dir(&dir_to_remove, cx);
+                            });
+                        },
+                    )),
+            );
+        }
+    }
+
+    let mut section = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            div()
+                .text_size(px(16.0))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
+                .child("Otomatik Keşif"),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(industrial_switch(
+                    "switch-auto-discovery",
+                    auto_discovery,
+                    palette,
+                    move |_, cx| {
+                        e_toggle.update(cx, |this, cx| this.toggle_auto_discovery(cx));
+                    },
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(13.0))
+                        .text_color(palette.text_secondary)
+                        .child(
+                            "Elle yol girilmemiş araçları bilinen yollarda ve aşağıdaki tarama klasörlerinde otomatik algıla.",
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .mt(px(4.0))
+                .text_size(px(10.0))
+                .text_color(palette.text_secondary)
+                .child("TARAMA KLASÖRLERİ"),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(8.0))
+                        .bg(palette.surface_inset)
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .rounded(px(4.0))
+                        .child(Input::new(app.discovery_dir_input()).appearance(false)),
+                )
+                .child(action_button(
+                    "btn-browse-discovery",
+                    "Gözat",
+                    ButtonKind::Inset,
+                    palette,
+                    move |_, cx| {
+                        e_browse.update(cx, |this, cx| this.pick_discovery_dir(cx));
+                    },
+                ))
+                .child(action_button(
+                    "btn-add-discovery",
+                    "Ekle",
+                    ButtonKind::Inset,
+                    palette,
+                    move |window, cx| {
+                        e_add.update(cx, |this, cx| this.add_discovery_dir_from_input(window, cx));
+                    },
+                )),
+        );
+
+    if let Some(err) = app.discovery_error() {
+        section = section.child(
+            div()
+                .text_size(px(12.0))
+                .text_color(palette.status_error)
+                .child(err.to_owned()),
+        );
+    }
+
+    section.child(dir_list)
 }
 
 fn render_auto_update_section(

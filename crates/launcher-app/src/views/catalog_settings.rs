@@ -261,6 +261,8 @@ fn render_tool_editor_form(
 
     let e_pick = cx.entity().clone();
     let e_clear = cx.entity().clone();
+    let e_pick_local = cx.entity().clone();
+    let e_clear_local = cx.entity().clone();
     let e_clean = cx.entity().clone();
     let e_save = cx.entity().clone();
     let e_revert = cx.entity().clone();
@@ -542,6 +544,67 @@ fn render_tool_editor_form(
             )),
     };
 
+    let has_local_path = !editor.local_path_input.read(cx).value().trim().is_empty();
+    let local_path_section = div()
+        .w_full()
+        .pt(px(8.0))
+        .border_t_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .text_size(px(10.0))
+                .text_color(palette.text_secondary)
+                .child("YEREL KURULUM YOLU (OPSİYONEL)"),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(8.0))
+                        .bg(palette.surface_inset)
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .rounded(px(4.0))
+                        .child(Input::new(&editor.local_path_input).appearance(false)),
+                )
+                .child(action_button(
+                    "btn-pick-local-path",
+                    "Gözat",
+                    ButtonKind::Inset,
+                    palette,
+                    move |window, cx| {
+                        e_pick_local.update(cx, |this, cx| this.pick_editor_local_path(window, cx));
+                    },
+                ))
+                .when_some(has_local_path.then_some(()), |this, ()| {
+                    this.child(action_button(
+                        "btn-clear-local-path",
+                        "Temizle",
+                        ButtonKind::Ghost,
+                        palette,
+                        move |window, cx| {
+                            e_clear_local
+                                .update(cx, |this, cx| this.clear_editor_local_path(window, cx));
+                        },
+                    ))
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(palette.text_secondary)
+                .child("Doluysa otomatik keşif yerine doğrudan bu yol kullanılır."),
+        );
+
     let mut form = div()
         .flex_1()
         .min_w_0()
@@ -568,7 +631,8 @@ fn render_tool_editor_form(
                 )
                 .child(div().flex().child(kind_strip)),
         )
-        .child(kind_fields);
+        .child(kind_fields)
+        .child(local_path_section);
 
     if is_building {
         form = form.child(

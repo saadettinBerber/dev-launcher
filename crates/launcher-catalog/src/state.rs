@@ -118,6 +118,12 @@ pub struct LauncherSettings {
     check_interval_minutes: u32,
     #[serde(default = "default_true")]
     clean_target_after_build: bool,
+    #[serde(default = "default_true")]
+    auto_discovery: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    discovery_dirs: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tool_local_paths: BTreeMap<String, PathBuf>,
 }
 
 impl Default for LauncherSettings {
@@ -130,6 +136,9 @@ impl Default for LauncherSettings {
             accent: default_accent(),
             check_interval_minutes: default_check_interval_minutes(),
             clean_target_after_build: default_true(),
+            auto_discovery: default_true(),
+            discovery_dirs: Vec::new(),
+            tool_local_paths: BTreeMap::new(),
         }
     }
 }
@@ -206,6 +215,70 @@ impl LauncherSettings {
     pub fn set_clean_target_after_build(&mut self, enabled: bool) {
         self.clean_target_after_build = enabled;
     }
+
+    pub fn auto_discovery(&self) -> bool {
+        self.auto_discovery
+    }
+
+    pub fn set_auto_discovery(&mut self, enabled: bool) {
+        self.auto_discovery = enabled;
+    }
+
+    pub fn discovery_dirs(&self) -> &[PathBuf] {
+        &self.discovery_dirs
+    }
+
+    pub fn add_discovery_dir(&mut self, dir: PathBuf) -> bool {
+        if is_blank_path(&dir) || self.discovery_dirs.contains(&dir) {
+            return false;
+        }
+        self.discovery_dirs.push(dir);
+        true
+    }
+
+    pub fn remove_discovery_dir(&mut self, dir: &Path) -> bool {
+        let initial_len = self.discovery_dirs.len();
+        self.discovery_dirs.retain(|existing| existing != dir);
+        self.discovery_dirs.len() != initial_len
+    }
+
+    pub fn set_discovery_dirs(&mut self, dirs: Vec<PathBuf>) {
+        let mut deduped = Vec::with_capacity(dirs.len());
+        for dir in dirs {
+            if !is_blank_path(&dir) && !deduped.contains(&dir) {
+                deduped.push(dir);
+            }
+        }
+        self.discovery_dirs = deduped;
+    }
+
+    pub fn tool_local_path(&self, tool_id: &str) -> Option<&Path> {
+        self.tool_local_paths.get(tool_id).map(PathBuf::as_path)
+    }
+
+    pub fn set_tool_local_path(&mut self, tool_id: impl Into<String>, path: Option<PathBuf>) {
+        let key = tool_id.into();
+        match path {
+            Some(local_path) if !is_blank_path(&local_path) => {
+                self.tool_local_paths.insert(key, local_path);
+            }
+            _ => {
+                self.tool_local_paths.remove(&key);
+            }
+        }
+    }
+
+    pub fn remove_tool_local_path(&mut self, tool_id: &str) -> Option<PathBuf> {
+        self.tool_local_paths.remove(tool_id)
+    }
+
+    pub fn tool_local_paths(&self) -> &BTreeMap<String, PathBuf> {
+        &self.tool_local_paths
+    }
+}
+
+fn is_blank_path(path: &Path) -> bool {
+    path.as_os_str().is_empty() || path.to_str().is_some_and(|text| text.trim().is_empty())
 }
 
 pub(crate) fn load_json_or_default<T: DeserializeOwned + Default>(
@@ -396,5 +469,79 @@ mod tests {
             DEFAULT_CHECK_INTERVAL_MINUTES
         );
         assert!(loaded.clean_target_after_build());
+        assert!(loaded.auto_discovery());
+        assert!(loaded.discovery_dirs().is_empty());
+        assert!(loaded.tool_local_paths().is_empty());
+    }
+
+    #[test]
+    fn discovery_settings_round_trip_and_helpers_enforce_invariants() {
+        let dir = TempDir::new("discovery-settings");
+        let path = dir.0.join("settings.json");
+
+        let mut settings = LauncherSettings::default();
+        assert!(settings.auto_discovery());
+
+        settings.set_auto_discovery(false);
+        assert!(settings.add_discovery_dir(PathBuf::from("/Users/dev/projects")));
+        assert!(!settings.add_discovery_dir(PathBuf::from("/Users/dev/projects")));
+        assert!(!settings.add_discovery_dir(PathBuf::from("/Users/dev/projects/")));
+        assert!(!settings.add_discovery_dir(PathBuf::new()));
+        assert!(!settings.add_discovery_dir(PathBuf::from("   ")));
+        assert!(settings.add_discovery_dir(PathBuf::from("/opt/repos")));
+
+        settings.set_tool_local_path("kb", Some(PathBuf::from("/Users/dev/kb")));
+        settings.set_tool_local_path("dsh-bridge", Some(PathBuf::from("/Users/dev/dsh")));
+        settings.set_tool_local_path("empty-tool", Some(PathBuf::new()));
+        settings.save(&path).expect("save discovery settings");
+
+        let mut loaded = LauncherSettings::load_or_default(&path).expect("load discovery settings");
+        assert!(!loaded.auto_discovery());
+        assert_eq!(
+            loaded.discovery_dirs(),
+            &[
+                PathBuf::from("/Users/dev/projects"),
+                PathBuf::from("/opt/repos")
+            ]
+        );
+        assert_eq!(
+            loaded.tool_local_path("kb"),
+            Some(PathBuf::from("/Users/dev/kb").as_path())
+        );
+        assert_eq!(
+            loaded.tool_local_path("dsh-bridge"),
+            Some(PathBuf::from("/Users/dev/dsh").as_path())
+        );
+        assert!(loaded.tool_local_path("empty-tool").is_none());
+
+        assert!(loaded.remove_discovery_dir(PathBuf::from("/opt/repos").as_path()));
+        assert!(!loaded.remove_discovery_dir(PathBuf::from("/missing").as_path()));
+        assert_eq!(
+            loaded.discovery_dirs(),
+            &[PathBuf::from("/Users/dev/projects")]
+        );
+
+        loaded.set_discovery_dirs(vec![
+            PathBuf::new(),
+            PathBuf::from("/a"),
+            PathBuf::from("/a"),
+            PathBuf::from("/b"),
+        ]);
+        assert_eq!(
+            loaded.discovery_dirs(),
+            &[PathBuf::from("/a"), PathBuf::from("/b")]
+        );
+
+        loaded.set_tool_local_path("kb", None);
+        assert!(loaded.tool_local_path("kb").is_none());
+        loaded.set_tool_local_path("dsh-bridge", Some(PathBuf::new()));
+        assert!(loaded.tool_local_path("dsh-bridge").is_none());
+
+        loaded.set_tool_local_path("kb", Some(PathBuf::from("/other/kb")));
+        assert_eq!(
+            loaded.remove_tool_local_path("kb"),
+            Some(PathBuf::from("/other/kb"))
+        );
+        assert!(loaded.tool_local_paths().is_empty());
     }
 }

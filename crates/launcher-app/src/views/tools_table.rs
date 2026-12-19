@@ -2,7 +2,7 @@ use gpui_kit::{Context, Div, IntoElement, ParentElement, Styled, div, px};
 use launcher_catalog::ToolSpec;
 
 use crate::app::LauncherApp;
-use crate::state::tool_kind_label;
+use crate::state::{ToolBadgeKind, tool_kind_label};
 use crate::theme::ThemePalette;
 use crate::widgets::{
     ButtonKind, action_button_sized, indeterminate_bar, industrial_switch, status_badge,
@@ -92,6 +92,8 @@ fn render_table_row(
     let action_kind = badge_kind.action_button_kind();
     let commit_color = if runtime.has_update() {
         palette.status_warning
+    } else if badge_kind == ToolBadgeKind::External {
+        palette.status_info
     } else {
         palette.text_primary
     };

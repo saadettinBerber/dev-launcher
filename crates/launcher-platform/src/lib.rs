@@ -1,5 +1,6 @@
 //! Operating-system path resolution, prerequisite discovery, and filesystem helpers.
 
+pub mod discovery;
 pub mod error;
 pub mod fs_link;
 pub mod paths;
@@ -7,6 +8,10 @@ pub mod prereq;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub use discovery::{
+    find_binary_on_system, find_repo_in_scan_dirs, inspect_knowledge_link, is_path_inside,
+    resolve_symlink_target,
+};
 pub use error::PlatformError;
 pub use fs_link::{ensure_dir, remove_directory_link, sync_directory_link};
 pub use paths::{LauncherPaths, SystemBaseDirs, TargetOs};

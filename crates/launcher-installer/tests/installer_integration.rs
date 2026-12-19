@@ -680,3 +680,65 @@ fn uninstall_tool_removes_state_source_and_symlink_safely() {
     assert!(fs::symlink_metadata(paths.knowledge_link_path("notes")).is_err());
     assert!(state.get("notes").is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn uninstall_tool_refuses_to_remove_knowledge_symlink_pointing_outside_sources() {
+    let temp = TempDir::new("uninstall-external-link");
+    let paths = test_paths(&temp.0);
+    let installer = Installer::new(&paths, &SystemCommandRunner, &AllAvailable);
+    let external_dir = temp.0.join("user-dev").join("notes");
+    fs::create_dir_all(&external_dir).expect("create external dir");
+    fs::write(external_dir.join("keep.md"), "safe\n").expect("write marker file");
+
+    let link_path = paths.knowledge_link_path("notes");
+    fs::create_dir_all(link_path.parent().expect("link parent")).expect("create kb dir");
+    std::os::unix::fs::symlink(&external_dir, &link_path).expect("create external symlink");
+
+    let managed_source = paths.tool_source_dir("notes");
+    fs::create_dir_all(&managed_source).expect("create managed source dir");
+
+    let spec = ToolSpec::from_draft(ToolSpecDraft {
+        id: "notes".to_owned(),
+        name: "Notes".to_owned(),
+        description: String::new(),
+        repo: "owner/notes".to_owned(),
+        branch: "main".to_owned(),
+        kind: ToolKind::KnowledgeRepo,
+        crate_path: None,
+        binary: None,
+        post_install: Vec::new(),
+        clean_target: false,
+        link_subpath: None,
+        requires: Vec::new(),
+        install_command: None,
+        working_dir: None,
+        icon: None,
+    })
+    .expect("valid spec");
+    let mut state = InstalledState::default();
+    state.record(
+        "notes",
+        launcher_catalog::InstalledRecord::new(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            1_700_000_000,
+            Some(link_path.clone()),
+        ),
+    );
+    let mut logs = Vec::new();
+
+    installer
+        .uninstall_tool(&spec, &mut state, true, &mut |line| {
+            logs.push(line.to_owned())
+        })
+        .expect("uninstall should skip external link without failing");
+
+    assert!(fs::symlink_metadata(&link_path).is_ok());
+    assert_eq!(
+        fs::read_to_string(external_dir.join("keep.md")).expect("external data preserved"),
+        "safe\n"
+    );
+    assert!(!managed_source.exists());
+    assert!(state.get("notes").is_none());
+    assert!(logs.iter().any(|line| line.contains("Skipping removal")));
+}

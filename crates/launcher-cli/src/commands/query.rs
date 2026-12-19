@@ -1,6 +1,7 @@
 use launcher_catalog::{
-    CORE_PREREQUISITES, CatalogError, ToolOrigin, ToolSpec, ToolStatus, collect_prerequisite_names,
-    evaluate_catalog, evaluate_tool_status, redact_url_credentials, short_sha,
+    CORE_PREREQUISITES, CatalogError, ExternalSource, ToolOrigin, ToolSpec, ToolStatus,
+    collect_prerequisite_names, evaluate_catalog, evaluate_tool_status_with_external,
+    redact_url_credentials, short_sha,
 };
 use launcher_installer::LauncherWorkspace;
 use serde::Serialize;
@@ -25,6 +26,10 @@ pub(crate) struct ToolSummaryDto {
     pub remote_sha: Option<String>,
     pub update_available: Option<bool>,
     pub auto_update: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_source: Option<ExternalSource>,
 }
 
 #[derive(Debug, Serialize)]
@@ -53,6 +58,10 @@ pub(crate) struct ToolDetailDto {
     pub installed_at_unix: Option<u64>,
     pub install_path: Option<String>,
     pub auto_update: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_source: Option<ExternalSource>,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,6 +71,10 @@ pub(crate) struct ToolStatusDto {
     pub installed_sha: Option<String>,
     pub remote_sha: Option<String>,
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_source: Option<ExternalSource>,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,7 +125,12 @@ pub(crate) fn run_list(
             continue;
         }
         let rec = workspace.installed().get(spec.id());
-        let is_installed = rec.is_some();
+        let external = if rec.is_none() {
+            workspace.detect_external_tool(spec)
+        } else {
+            None
+        };
+        let is_installed = rec.is_some() || external.is_some();
         let status = status_map
             .as_ref()
             .and_then(|list| list.iter().find(|(id, _)| id == spec.id()))
@@ -154,6 +172,8 @@ pub(crate) fn run_list(
             remote_sha,
             update_available,
             auto_update: workspace.settings().is_auto_update(spec.id()),
+            external_path: external.as_ref().map(|ext| ext.path.display().to_string()),
+            external_source: external.as_ref().map(|ext| ext.source),
         });
     }
 
@@ -163,10 +183,15 @@ pub(crate) fn run_list(
         writeln!(env.stdout, "No tools matched.").map_err(io_err)?;
     } else {
         for item in &items {
-            let state = match (&item.installed_sha, item.update_available) {
-                (Some(sha), Some(true)) => format!("update ({})", short_sha(sha)),
-                (Some(sha), _) => format!("installed ({})", short_sha(sha)),
-                (None, _) => "missing".to_owned(),
+            let state = match (
+                &item.installed_sha,
+                item.update_available,
+                item.external_source,
+            ) {
+                (Some(sha), Some(true), _) => format!("update ({})", short_sha(sha)),
+                (Some(sha), _, _) => format!("installed ({})", short_sha(sha)),
+                (None, _, Some(source)) => format!("external ({})", source.as_str()),
+                (None, _, None) => "missing".to_owned(),
             };
             writeln!(
                 env.stdout,
@@ -194,6 +219,11 @@ pub(crate) fn run_show(
         .origin(spec.id())
         .unwrap_or(ToolOrigin::Bundled);
     let rec = workspace.installed().get(spec.id());
+    let external = if rec.is_none() {
+        workspace.detect_external_tool(spec)
+    } else {
+        None
+    };
 
     let detail = ToolDetailDto {
         id: spec.id().to_owned(),
@@ -219,13 +249,15 @@ pub(crate) fn run_show(
             .collect(),
         install_command: spec.install_command().map(str::to_owned),
         working_dir: spec.working_dir().map(str::to_owned),
-        installed: rec.is_some(),
+        installed: rec.is_some() || external.is_some(),
         installed_sha: rec.map(|r| r.commit_sha().to_owned()),
         installed_at_unix: rec.map(|r| r.installed_at_unix()),
         install_path: rec
             .and_then(|r| r.install_path())
             .map(|p| p.display().to_string()),
         auto_update: workspace.settings().is_auto_update(spec.id()),
+        external_path: external.as_ref().map(|ext| ext.path.display().to_string()),
+        external_source: external.as_ref().map(|ext| ext.source),
     };
 
     if json {
@@ -248,6 +280,9 @@ pub(crate) fn run_show(
         }
         if let Some(sha) = &detail.installed_sha {
             writeln!(env.stdout, "  commit: {}", short_sha(sha)).map_err(io_err)?;
+        } else if let (Some(path), Some(source)) = (&detail.external_path, detail.external_source) {
+            writeln!(env.stdout, "  commit: external ({})", source.as_str()).map_err(io_err)?;
+            writeln!(env.stdout, "  path:   {path}").map_err(io_err)?;
         } else {
             writeln!(env.stdout, "  commit: not installed").map_err(io_err)?;
         }
@@ -266,12 +301,29 @@ pub(crate) fn run_status(
             .catalog()
             .find(id)
             .ok_or_else(|| CatalogError::ToolNotFound(id.clone()))?;
-        let status = evaluate_tool_status(spec, workspace.installed(), env.lookup);
+        let external = workspace.detect_external_tool(spec);
+        let status = evaluate_tool_status_with_external(
+            spec,
+            workspace.installed(),
+            external.as_ref(),
+            env.lookup,
+        );
         vec![status_to_dto(spec.id(), status)]
     } else {
-        evaluate_catalog(workspace.catalog(), workspace.installed(), env.lookup)
-            .into_iter()
-            .map(|(id, status)| status_to_dto(&id, status))
+        workspace
+            .catalog()
+            .tools()
+            .iter()
+            .map(|spec| {
+                let external = workspace.detect_external_tool(spec);
+                let status = evaluate_tool_status_with_external(
+                    spec,
+                    workspace.installed(),
+                    external.as_ref(),
+                    env.lookup,
+                );
+                status_to_dto(spec.id(), status)
+            })
             .collect()
     };
 
@@ -279,13 +331,22 @@ pub(crate) fn run_status(
         write_json_success(env.stdout, "status", &entries).map_err(io_err)?;
     } else {
         for entry in &entries {
-            let detail = match (&entry.installed_sha, &entry.remote_sha, &entry.reason) {
-                (Some(local), Some(remote), _) if local != remote => {
+            let detail = match (
+                &entry.installed_sha,
+                &entry.remote_sha,
+                &entry.reason,
+                &entry.external_path,
+                entry.external_source,
+            ) {
+                (Some(local), Some(remote), _, _, _) if local != remote => {
                     format!("{} -> {}", short_sha(local), short_sha(remote))
                 }
-                (Some(local), _, Some(reason)) => format!("{} ({reason})", short_sha(local)),
-                (Some(local), _, None) => short_sha(local),
-                (None, _, Some(reason)) => reason.clone(),
+                (Some(local), _, Some(reason), _, _) => format!("{} ({reason})", short_sha(local)),
+                (Some(local), _, None, _, _) => short_sha(local),
+                (None, _, _, Some(path), Some(source)) => {
+                    format!("{path} ({})", source.as_str())
+                }
+                (None, _, Some(reason), _, _) => reason.clone(),
                 _ => "-".to_owned(),
             };
             writeln!(env.stdout, "{:<24} {:<18} {detail}", entry.id, entry.status)
@@ -358,6 +419,17 @@ fn status_to_dto(id: &str, status: ToolStatus) -> ToolStatusDto {
             installed_sha: None,
             remote_sha: None,
             reason: None,
+            external_path: None,
+            external_source: None,
+        },
+        ToolStatus::External { path, source } => ToolStatusDto {
+            id: id.to_owned(),
+            status: "external",
+            installed_sha: None,
+            remote_sha: None,
+            reason: None,
+            external_path: Some(path.display().to_string()),
+            external_source: Some(source),
         },
         ToolStatus::UpToDate { commit_sha } => ToolStatusDto {
             id: id.to_owned(),
@@ -365,6 +437,8 @@ fn status_to_dto(id: &str, status: ToolStatus) -> ToolStatusDto {
             installed_sha: Some(commit_sha),
             remote_sha: None,
             reason: None,
+            external_path: None,
+            external_source: None,
         },
         ToolStatus::UpdateAvailable {
             installed_sha,
@@ -375,6 +449,8 @@ fn status_to_dto(id: &str, status: ToolStatus) -> ToolStatusDto {
             installed_sha: Some(installed_sha),
             remote_sha: Some(remote_sha),
             reason: None,
+            external_path: None,
+            external_source: None,
         },
         ToolStatus::CheckFailed {
             installed_sha,
@@ -385,6 +461,8 @@ fn status_to_dto(id: &str, status: ToolStatus) -> ToolStatusDto {
             installed_sha,
             remote_sha: None,
             reason: Some(redact_url_credentials(&reason)),
+            external_path: None,
+            external_source: None,
         },
     }
 }

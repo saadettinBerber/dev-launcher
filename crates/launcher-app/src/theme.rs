@@ -113,6 +113,7 @@ pub struct ThemePalette {
     pub status_success: Hsla,
     pub status_warning: Hsla,
     pub status_error: Hsla,
+    pub status_info: Hsla,
     pub accent_fill: Hsla,
     pub accent_text: Hsla,
     pub accent_fill_hex: u32,
@@ -146,6 +147,7 @@ impl ThemePalette {
                 status_success: rgb(0x3FD6B8).into(),
                 status_warning: rgb(0xFFC14D).into(),
                 status_error: rgb(0xFF6259).into(),
+                status_info: rgb(0x58B4D1).into(),
                 accent_fill: rgb(accent_fill_hex).into(),
                 accent_text: rgb(accent_text_hex).into(),
                 accent_fill_hex,
@@ -167,6 +169,7 @@ impl ThemePalette {
                 status_success: rgb(0x0A7563).into(),
                 status_warning: rgb(0x8A5800).into(),
                 status_error: rgb(0xB3261E).into(),
+                status_info: rgb(0x0F6B8A).into(),
                 accent_fill: rgb(accent_fill_hex).into(),
                 accent_text: rgb(accent_text_hex).into(),
                 accent_fill_hex,
@@ -367,5 +370,11 @@ mod tests {
     fn custom_command_monogram_meets_wcag_aa_contrast() {
         assert!(contrast_ratio(0xB494FF, 0x221938) >= 4.5);
         assert!(contrast_ratio(0x5B32B4, 0xF0EBFD) >= 4.5);
+    }
+
+    #[test]
+    fn status_info_meets_wcag_aa_contrast_on_both_card_surfaces() {
+        assert!(contrast_ratio(0x58B4D1, 0x13151B) >= 4.5);
+        assert!(contrast_ratio(0x0F6B8A, 0xFFFFFF) >= 4.5);
     }
 }

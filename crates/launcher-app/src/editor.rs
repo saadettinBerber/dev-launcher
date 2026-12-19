@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, AppContext, Context, Entity, Window, component::input::InputState};
 use launcher_catalog::{
@@ -54,6 +54,7 @@ pub struct ToolEditorState {
     pub requires_input: Entity<InputState>,
     pub install_command_input: Entity<InputState>,
     pub working_dir_input: Entity<InputState>,
+    pub local_path_input: Entity<InputState>,
 }
 
 impl ToolEditorState {
@@ -85,6 +86,9 @@ impl ToolEditorState {
             cx.new(|cx| InputState::new(window, cx).placeholder("npm ci && npm run build"));
         let working_dir_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("packages/cli (opsiyonel)"));
+        let local_path_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("/Users/.../dev-workflow/arac (opsiyonel)")
+        });
 
         Self {
             mode: ToolEditorMode::Creating,
@@ -111,6 +115,7 @@ impl ToolEditorState {
             requires_input,
             install_command_input,
             working_dir_input,
+            local_path_input,
         }
     }
 
@@ -118,6 +123,7 @@ impl ToolEditorState {
         &mut self,
         spec: &ToolSpec,
         origin: ToolOrigin,
+        local_path: Option<&Path>,
         window: &mut Window,
         cx: &mut Context<crate::app::LauncherApp>,
     ) {
@@ -185,6 +191,7 @@ impl ToolEditorState {
             window,
             cx,
         );
+        self.set_local_path_override(local_path, window, cx);
         self.syncing_inputs = false;
     }
 
@@ -214,7 +221,24 @@ impl ToolEditorState {
         set_input(&self.requires_input, "", window, cx);
         set_input(&self.install_command_input, "", window, cx);
         set_input(&self.working_dir_input, "", window, cx);
+        set_input(&self.local_path_input, "", window, cx);
         self.syncing_inputs = false;
+    }
+
+    pub fn local_path_override(&self, cx: &App) -> Option<PathBuf> {
+        opt_input(&self.local_path_input, cx).map(PathBuf::from)
+    }
+
+    pub fn set_local_path_override(
+        &self,
+        path: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<crate::app::LauncherApp>,
+    ) {
+        let display = path
+            .map(|value| value.display().to_string())
+            .unwrap_or_default();
+        set_input(&self.local_path_input, &display, window, cx);
     }
 
     pub fn preview_icon_path(&self, icons_dir: &std::path::Path) -> Option<PathBuf> {

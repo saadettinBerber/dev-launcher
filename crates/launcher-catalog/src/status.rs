@@ -1,4 +1,7 @@
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
 
 use crate::error::CatalogError;
 use crate::manifest::{Catalog, ToolSpec, redact_url_credentials};
@@ -7,9 +10,48 @@ use crate::state::InstalledState;
 const COMMIT_SHA_HEX_LEN: usize = 40;
 const DEFAULT_GIT_SSH_COMMAND: &str = "ssh -o BatchMode=yes -o ConnectTimeout=15";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalSource {
+    ManualPath,
+    KnowledgeLink,
+    SystemBinary,
+    DiscoveryDir,
+}
+
+impl ExternalSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ManualPath => "manual_path",
+            Self::KnowledgeLink => "knowledge_link",
+            Self::SystemBinary => "system_binary",
+            Self::DiscoveryDir => "discovery_dir",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalInstallation {
+    pub path: PathBuf,
+    pub source: ExternalSource,
+}
+
+impl ExternalInstallation {
+    pub fn to_tool_status(&self) -> ToolStatus {
+        ToolStatus::External {
+            path: self.path.clone(),
+            source: self.source,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolStatus {
     NotInstalled,
+    External {
+        path: PathBuf,
+        source: ExternalSource,
+    },
     UpToDate {
         commit_sha: String,
     },
@@ -120,12 +162,24 @@ pub fn evaluate_tool_status(
     installed: &InstalledState,
     lookup: &dyn RemoteCommitLookup,
 ) -> ToolStatus {
+    evaluate_tool_status_with_external(spec, installed, None, lookup)
+}
+
+pub fn evaluate_tool_status_with_external(
+    spec: &ToolSpec,
+    installed: &InstalledState,
+    external: Option<&ExternalInstallation>,
+    lookup: &dyn RemoteCommitLookup,
+) -> ToolStatus {
     let installed_sha = installed
         .get(spec.id())
         .map(|record| record.commit_sha().to_ascii_lowercase());
 
     let Some(local_sha) = installed_sha else {
-        return ToolStatus::NotInstalled;
+        return external.map_or(
+            ToolStatus::NotInstalled,
+            ExternalInstallation::to_tool_status,
+        );
     };
 
     match lookup.latest_commit_sha(&spec.git_url(), spec.branch()) {
@@ -167,12 +221,14 @@ pub fn evaluate_catalog(
 #[cfg(test)]
 mod tests {
     use super::{
-        RemoteCommitLookup, ToolStatus, evaluate_catalog, evaluate_tool_status,
-        parse_ls_remote_sha, parse_ls_remote_sha_for_ref,
+        ExternalInstallation, ExternalSource, RemoteCommitLookup, ToolStatus, evaluate_catalog,
+        evaluate_tool_status, evaluate_tool_status_with_external, parse_ls_remote_sha,
+        parse_ls_remote_sha_for_ref,
     };
     use crate::error::CatalogError;
     use crate::manifest::Catalog;
     use crate::state::{InstalledRecord, InstalledState};
+    use std::path::PathBuf;
 
     const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -260,5 +316,49 @@ mod tests {
 
         let all = evaluate_catalog(&catalog, &installed, &StubLookup(Ok(SHA_A.to_owned())));
         assert_eq!(all.len(), 7);
+    }
+
+    #[test]
+    fn evaluate_with_external_prefers_managed_over_external_and_external_over_missing() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let kb = catalog.find("kb").expect("kb exists");
+        let empty = InstalledState::default();
+        let external = ExternalInstallation {
+            path: PathBuf::from("/Users/dev/.cargo/bin/kb"),
+            source: ExternalSource::SystemBinary,
+        };
+
+        let missing =
+            evaluate_tool_status_with_external(kb, &empty, None, &StubLookup(Ok(SHA_A.to_owned())));
+        assert_eq!(missing, ToolStatus::NotInstalled);
+
+        let detected = evaluate_tool_status_with_external(
+            kb,
+            &empty,
+            Some(&external),
+            &StubLookup(Ok(SHA_A.to_owned())),
+        );
+        assert_eq!(
+            detected,
+            ToolStatus::External {
+                path: PathBuf::from("/Users/dev/.cargo/bin/kb"),
+                source: ExternalSource::SystemBinary,
+            }
+        );
+
+        let mut installed = InstalledState::default();
+        installed.record("kb", InstalledRecord::new(SHA_A, 1_700_000_000, None));
+        let managed = evaluate_tool_status_with_external(
+            kb,
+            &installed,
+            Some(&external),
+            &StubLookup(Ok(SHA_A.to_owned())),
+        );
+        assert_eq!(
+            managed,
+            ToolStatus::UpToDate {
+                commit_sha: SHA_A.to_owned()
+            }
+        );
     }
 }

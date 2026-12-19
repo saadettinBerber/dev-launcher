@@ -143,7 +143,7 @@ pub fn augmented_path_env() -> Option<OsString> {
     std::env::join_paths(dirs).ok()
 }
 
-fn default_search_dirs() -> Vec<PathBuf> {
+pub(crate) fn default_search_dirs() -> Vec<PathBuf> {
     let mut result = Vec::new();
 
     if let Some(path_var) = std::env::var_os("PATH") {
