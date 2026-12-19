@@ -21,11 +21,17 @@ use launcher_installer::{
     InstallError, Installer, LauncherWorkspace, SystemCommandRunner, SystemPrerequisiteChecker,
 };
 use launcher_platform::{LauncherPaths, PrerequisiteStatus, missing_prerequisites};
+use launcher_self_update::{
+    ApplyRequest, BuildInfo, SelfUpdateConfig, SelfUpdateError, SelfUpdateOutcome,
+    SelfUpdateStatus, SelfUpdater, SelfUpdaterDeps, SystemBinaryReplacer, SystemProcessRestarter,
+    UpdateChannel, UreqHttpClient,
+};
 
 use crate::editor::ToolEditorState;
 use crate::state::{
-    ActiveScreen, LogEntry, LogLevel, SettingsSection, ToolBadgeKind, ToolFilter, ToolRuntime,
-    classify_log_line, compute_counts, initial_runtimes, matches_search, short_sha,
+    ActiveScreen, BUILD_SHA, BUILD_VERSION, LogEntry, LogLevel, SELF_UPDATE_TOOL_ID,
+    SelfUpdateUiState, SettingsSection, ToolBadgeKind, ToolFilter, ToolRuntime, classify_log_line,
+    compute_counts, initial_runtimes, is_log_tool_active, matches_search, short_sha,
 };
 use crate::theme::{
     AccentPreset, ThemePalette, apply_to_gpui_theme, format_hex_color, parse_hex_color,
@@ -76,6 +82,8 @@ pub struct LauncherApp {
     logs: Vec<LogEntry>,
     checking: bool,
     last_check_label: String,
+    self_update: SelfUpdateUiState,
+    self_update_stage: Option<String>,
     cancel_flags: BTreeMap<String, Arc<AtomicBool>>,
     search_input: Entity<InputState>,
     hex_input: Entity<InputState>,
@@ -170,6 +178,8 @@ impl LauncherApp {
             logs: Vec::new(),
             checking: false,
             last_check_label: "–".to_owned(),
+            self_update: SelfUpdateUiState::Idle,
+            self_update_stage: None,
             cancel_flags: BTreeMap::new(),
             search_input,
             hex_input,
@@ -188,6 +198,7 @@ impl LauncherApp {
         }
 
         app.check_all_tools(cx);
+        app.check_self_update(cx);
         app.restart_periodic_check(cx);
         app
     }
@@ -222,6 +233,181 @@ impl LauncherApp {
 
     pub fn settings_section(&self) -> SettingsSection {
         self.settings_section
+    }
+
+    pub fn self_update_state(&self) -> &SelfUpdateUiState {
+        &self.self_update
+    }
+
+    pub fn self_update_stage(&self) -> Option<&str> {
+        self.self_update_stage.as_deref()
+    }
+
+    pub fn check_self_update(&mut self, cx: &mut Context<Self>) {
+        if self.self_update.is_busy() {
+            return;
+        }
+        self.self_update = SelfUpdateUiState::Checking;
+        cx.notify();
+
+        let paths = self.workspace.paths().clone();
+        let clean_target = self.workspace.settings().clean_target_after_build();
+        let work = cx.background_spawn(async move { run_self_update_check(&paths, clean_target) });
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let status = work.await;
+            weak.update(cx, |this, cx| {
+                this.apply_self_update_check_result(status);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_self_update_check_result(&mut self, status: SelfUpdateStatus) {
+        self.self_update = match status {
+            SelfUpdateStatus::UpToDate { channel, .. } => SelfUpdateUiState::UpToDate(channel),
+            SelfUpdateStatus::UpdateAvailable { channel, .. } => {
+                SelfUpdateUiState::Available(channel)
+            }
+            SelfUpdateStatus::CheckFailed { reason } => {
+                self.push_log(SELF_UPDATE_TOOL_ID, LogLevel::Warn, &reason);
+                SelfUpdateUiState::Error(reason)
+            }
+        };
+    }
+
+    pub fn cancel_self_update(&mut self, cx: &mut Context<Self>) {
+        self.cancel_tool(SELF_UPDATE_TOOL_ID, cx);
+    }
+
+    pub fn start_self_update(&mut self, cx: &mut Context<Self>) {
+        let Some(channel) = self.self_update.available_channel().cloned() else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_flags
+            .insert(SELF_UPDATE_TOOL_ID.to_owned(), Arc::clone(&cancel));
+        self.self_update = SelfUpdateUiState::Updating(channel.clone());
+        self.self_update_stage = Some("Güncelleme başlatılıyor…".to_owned());
+        self.selected_log_tool = Some(SELF_UPDATE_TOOL_ID.to_owned());
+        self.log_open = true;
+        cx.notify();
+
+        let (log_tx, log_rx) = mpsc::channel::<String>();
+        let paths = self.workspace.paths().clone();
+        let clean_target = self.workspace.settings().clean_target_after_build();
+        let ch_worker = channel.clone();
+        let work = cx.background_spawn(async move {
+            let req = SelfUpdateApplyJob {
+                paths: &paths,
+                clean_target,
+                channel: &ch_worker,
+                cancel: &cancel,
+                log_tx: &log_tx,
+            };
+            run_self_update_apply(&req)
+        });
+        self.spawn_self_update_log_poller(log_rx, cx);
+        self.spawn_self_update_completion((work, channel), cx);
+    }
+
+    fn spawn_self_update_log_poller(&self, log_rx: mpsc::Receiver<String>, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor().timer(LOG_POLL_INTERVAL).await;
+                let (batch, disconnected) = drain_log_receiver(&log_rx);
+                if !batch.is_empty() {
+                    weak.update(cx, |this, cx| {
+                        this.ingest_self_update_logs(batch);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                if disconnected {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn ingest_self_update_logs(&mut self, batch: Vec<String>) {
+        for line in batch {
+            let level = classify_log_line(&line);
+            if self.self_update.is_updating() {
+                self.self_update_stage = Some(line.clone());
+            }
+            self.push_log(SELF_UPDATE_TOOL_ID, level, &line);
+        }
+    }
+
+    fn spawn_self_update_completion(
+        &self,
+        job: (
+            Task<Result<SelfUpdateOutcome, SelfUpdateError>>,
+            UpdateChannel,
+        ),
+        cx: &mut Context<Self>,
+    ) {
+        let (work, channel) = job;
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let result = work.await;
+            let should_quit = weak
+                .update(cx, |this, cx| {
+                    let quit = this.finish_self_update(result, channel);
+                    cx.notify();
+                    quit
+                })
+                .unwrap_or(false);
+            if should_quit {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    }
+
+    fn finish_self_update(
+        &mut self,
+        result: Result<SelfUpdateOutcome, SelfUpdateError>,
+        channel: UpdateChannel,
+    ) -> bool {
+        self.cancel_flags.remove(SELF_UPDATE_TOOL_ID);
+        self.self_update_stage = None;
+        match result {
+            Ok(_) => self.record_self_update_success(),
+            Err(SelfUpdateError::Cancelled) => self.record_self_update_cancelled(channel),
+            Err(err) => self.record_self_update_error(err),
+        }
+    }
+
+    fn record_self_update_success(&mut self) -> bool {
+        self.push_log(
+            SELF_UPDATE_TOOL_ID,
+            LogLevel::Success,
+            "Güncelleme tamamlandı; uygulama yeniden başlatılıyor.",
+        );
+        true
+    }
+
+    fn record_self_update_cancelled(&mut self, channel: UpdateChannel) -> bool {
+        self.self_update = SelfUpdateUiState::Available(channel);
+        self.push_log(
+            SELF_UPDATE_TOOL_ID,
+            LogLevel::Warn,
+            "Öz-güncelleme kullanıcı tarafından iptal edildi.",
+        );
+        false
+    }
+
+    fn record_self_update_error(&mut self, err: SelfUpdateError) -> bool {
+        let msg = err.to_string();
+        self.self_update = SelfUpdateUiState::Error(msg.clone());
+        self.push_log(SELF_UPDATE_TOOL_ID, LogLevel::Error, &msg);
+        false
     }
 
     pub fn search_input(&self) -> &Entity<InputState> {
@@ -987,6 +1173,7 @@ impl LauncherApp {
                 let keep_going = weak
                     .update(cx, |this, cx| {
                         this.check_all_tools(cx);
+                        this.check_self_update(cx);
                     })
                     .is_ok();
                 if !keep_going {
@@ -1108,10 +1295,11 @@ impl Render for LauncherApp {
         }
 
         if self.log_open {
-            let selected_building = self
-                .selected_log_tool
-                .as_deref()
-                .is_some_and(|id| self.runtime_for(id).building);
+            let selected_building = is_log_tool_active(
+                self.selected_log_tool.as_deref(),
+                &self.runtimes,
+                &self.self_update,
+            );
             body = body.child(render_log_drawer(
                 &self.logs,
                 self.selected_log_tool.as_deref(),
@@ -1175,6 +1363,73 @@ fn apply_prereq_warnings(
     }
 }
 
+struct SelfUpdateApplyJob<'a> {
+    paths: &'a LauncherPaths,
+    clean_target: bool,
+    channel: &'a UpdateChannel,
+    cancel: &'a AtomicBool,
+    log_tx: &'a mpsc::Sender<String>,
+}
+
+fn run_self_update_check(paths: &LauncherPaths, clean_target: bool) -> SelfUpdateStatus {
+    let build = match BuildInfo::from_compile_env(BUILD_VERSION, BUILD_SHA, cfg!(debug_assertions))
+    {
+        Ok(info) => info,
+        Err(err) => {
+            return SelfUpdateStatus::CheckFailed {
+                reason: err.to_string(),
+            };
+        }
+    };
+    let config = SelfUpdateConfig::default().with_clean_target(clean_target);
+    let http = UreqHttpClient::new();
+    let deps = SelfUpdaterDeps {
+        paths,
+        http: &http,
+        remote_lookup: &GitLsRemoteLookup,
+        runner: &SystemCommandRunner,
+        prereqs: &SystemPrerequisiteChecker,
+        replacer: &SystemBinaryReplacer,
+        restarter: &SystemProcessRestarter,
+    };
+    SelfUpdater::new(build, config, deps).check_for_update()
+}
+
+fn run_self_update_apply(
+    job: &SelfUpdateApplyJob<'_>,
+) -> Result<SelfUpdateOutcome, SelfUpdateError> {
+    let build = BuildInfo::from_compile_env(BUILD_VERSION, BUILD_SHA, cfg!(debug_assertions))?;
+    let config = SelfUpdateConfig::default().with_clean_target(job.clean_target);
+    let http = UreqHttpClient::new();
+    let deps = SelfUpdaterDeps {
+        paths: job.paths,
+        http: &http,
+        remote_lookup: &GitLsRemoteLookup,
+        runner: &SystemCommandRunner,
+        prereqs: &SystemPrerequisiteChecker,
+        replacer: &SystemBinaryReplacer,
+        restarter: &SystemProcessRestarter,
+    };
+    let req = ApplyRequest {
+        channel: job.channel,
+        cancel: job.cancel,
+    };
+    SelfUpdater::new(build, config, deps).apply_update(&req, &mut |line| {
+        job.log_tx.send(line.to_owned()).ok();
+    })
+}
+
+fn drain_log_receiver(rx: &mpsc::Receiver<String>) -> (Vec<String>, bool) {
+    let mut batch = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(line) => batch.push(line),
+            Err(mpsc::TryRecvError::Empty) => return (batch, false),
+            Err(mpsc::TryRecvError::Disconnected) => return (batch, true),
+        }
+    }
+}
+
 fn current_clock_label() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1188,11 +1443,20 @@ fn current_clock_label() -> String {
 #[cfg(test)]
 mod tests {
     use super::{LOG_HEIGHT_MAX, LOG_HEIGHT_MIN, clamp_log_height};
+    use crate::state::BUILD_SHA;
 
     #[test]
     fn clamps_log_drawer_height_within_bounds() {
         assert_eq!(clamp_log_height(40.0), LOG_HEIGHT_MIN);
         assert_eq!(clamp_log_height(280.0), 280.0);
         assert_eq!(clamp_log_height(900.0), LOG_HEIGHT_MAX);
+    }
+
+    #[test]
+    fn embedded_build_sha_is_valid_hex_when_present() {
+        if let Some(sha) = BUILD_SHA {
+            assert!((7..=40).contains(&sha.len()));
+            assert!(sha.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        }
     }
 }

@@ -1,12 +1,21 @@
 use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
 
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
+    AnyElement, App, Div, ElementId, Hsla, Image, ImageFormat, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
+    px,
 };
 use launcher_catalog::ToolKind;
 
 use crate::theme::{ThemePalette, ToolMonogramColors};
+
+static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Jpeg,
+        include_bytes!("../assets/app-icon.jpg").to_vec(),
+    ))
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -19,36 +28,19 @@ pub enum ButtonKind {
 }
 
 pub fn app_emblem(palette: &ThemePalette, size: f32) -> Div {
-    let inner = (size * 0.62).round();
     div()
         .w(px(size))
         .h(px(size))
-        .rounded(px((size * 0.18).round()))
-        .bg(palette.surface_log_inner)
+        .flex_shrink_0()
+        .rounded(px((size * 0.22).round()))
+        .overflow_hidden()
         .border_1()
-        .border_color(palette.text_primary)
-        .flex()
-        .items_center()
-        .justify_center()
+        .border_color(palette.border_subtle)
         .child(
-            div()
-                .w(px(inner))
-                .h(px(inner))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(palette.text_primary)
-                .font_weight(gpui_kit::FontWeight::BOLD)
-                .text_size(px((size * 0.48).round()))
-                .child(">"),
-        )
-        .child(
-            div()
-                .w(px((size * 0.22).round().max(4.0)))
-                .h(px((size * 0.09).round().max(2.0)))
-                .mt(px((size * 0.26).round()))
-                .ml(px(-3.0))
-                .bg(palette.accent_fill),
+            img(APP_ICON.clone())
+                .w_full()
+                .h_full()
+                .object_fit(ObjectFit::Cover),
         )
 }
 
@@ -194,20 +186,8 @@ where
     action_button_sized(id, label, kind, None, 32.0, palette, on_click)
 }
 
-pub fn action_button_sized<F>(
-    id: impl Into<ElementId>,
-    label: impl Into<String>,
-    kind: ButtonKind,
-    min_width: Option<f32>,
-    height: f32,
-    palette: &ThemePalette,
-    on_click: F,
-) -> AnyElement
-where
-    F: Fn(&mut Window, &mut App) + 'static,
-{
-    let text = label.into();
-    let (bg, fg, border) = match kind {
+fn button_colors(kind: ButtonKind, palette: &ThemePalette) -> (Hsla, Hsla, Hsla) {
+    match kind {
         ButtonKind::Solid => (
             palette.btn_primary_bg,
             palette.btn_primary_fg,
@@ -238,8 +218,23 @@ where
             palette.text_secondary,
             palette.border_subtle.opacity(0.0),
         ),
-    };
+    }
+}
 
+pub fn action_button_sized<F>(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    kind: ButtonKind,
+    min_width: Option<f32>,
+    height: f32,
+    palette: &ThemePalette,
+    on_click: F,
+) -> AnyElement
+where
+    F: Fn(&mut Window, &mut App) + 'static,
+{
+    let text = label.into();
+    let (bg, fg, border) = button_colors(kind, palette);
     let hover_bg = match kind {
         ButtonKind::Solid => bg.opacity(0.9),
         _ => palette.surface_hover,
@@ -273,6 +268,31 @@ where
     }
 
     btn.into_any_element()
+}
+
+pub fn disabled_action_button(
+    label: impl Into<String>,
+    kind: ButtonKind,
+    palette: &ThemePalette,
+) -> AnyElement {
+    let (bg, fg, border) = button_colors(kind, palette);
+    div()
+        .px(px(14.0))
+        .h(px(32.0))
+        .rounded(px(4.0))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .opacity(0.55)
+        .text_size(px(12.0))
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(fg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .whitespace_nowrap()
+        .child(label.into())
+        .into_any_element()
 }
 
 trait ConditionalStyle: Sized {

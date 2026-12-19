@@ -2,9 +2,128 @@ use std::collections::BTreeMap;
 
 use gpui_kit::Hsla;
 use launcher_catalog::{InstalledState, ToolKind, ToolSpec, ToolStatus};
+use launcher_self_update::{UpToDateChannel, UpdateChannel};
 
 use crate::theme::ThemePalette;
 use crate::widgets::ButtonKind;
+
+pub const SELF_UPDATE_TOOL_ID: &str = "dev-launcher";
+pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const BUILD_SHA: Option<&str> = option_env!("DEV_LAUNCHER_BUILD_SHA");
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SelfUpdateUiState {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate(UpToDateChannel),
+    Available(UpdateChannel),
+    Updating(UpdateChannel),
+    Error(String),
+}
+
+impl SelfUpdateUiState {
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Checking | Self::Updating(_))
+    }
+
+    pub fn is_updating(&self) -> bool {
+        matches!(self, Self::Updating(_))
+    }
+
+    pub fn can_check(&self) -> bool {
+        !self.is_busy()
+    }
+
+    pub fn available_channel(&self) -> Option<&UpdateChannel> {
+        match self {
+            Self::Available(channel) => Some(channel),
+            _ => None,
+        }
+    }
+
+    pub fn badge_label(&self) -> &'static str {
+        match self {
+            Self::Idle => "BEKLİYOR",
+            Self::Checking => "KONTROL EDİLİYOR",
+            Self::UpToDate(_) => "GÜNCEL",
+            Self::Available(_) => "GÜNCELLEME VAR",
+            Self::Updating(_) => "GÜNCELLENİYOR",
+            Self::Error(_) => "HATA",
+        }
+    }
+
+    pub fn badge_color(&self, palette: &ThemePalette) -> Hsla {
+        match self {
+            Self::Idle => palette.text_secondary,
+            Self::Checking | Self::Updating(_) => palette.accent_text,
+            Self::UpToDate(_) => palette.status_success,
+            Self::Available(_) => palette.status_warning,
+            Self::Error(_) => palette.status_error,
+        }
+    }
+
+    pub fn header_pill_label(&self) -> Option<&'static str> {
+        matches!(self, Self::Available(_)).then_some("Güncelleme var")
+    }
+
+    pub fn check_button_label(&self) -> &'static str {
+        if matches!(self, Self::Checking) {
+            "Kontrol Ediliyor…"
+        } else {
+            "Güncellemeyi Kontrol Et"
+        }
+    }
+
+    pub fn update_button_label(&self) -> &'static str {
+        if self.is_updating() {
+            "Güncelleniyor…"
+        } else {
+            "Güncelle ve Yeniden Başlat"
+        }
+    }
+}
+
+pub fn format_build_version(version: &str, sha: Option<&str>) -> String {
+    match sha.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(commit) => format!("dev-launcher v{version} ({})", short_sha(commit)),
+        None => format!("dev-launcher v{version}"),
+    }
+}
+
+pub fn format_update_source(channel: &UpdateChannel) -> &'static str {
+    match channel {
+        UpdateChannel::Release(_) => "GitHub Release",
+        UpdateChannel::SourceBuild { .. } => "Kaynaktan Derleme",
+    }
+}
+
+pub fn format_candidate_summary(channel: &UpdateChannel) -> String {
+    match channel {
+        UpdateChannel::Release(info) => format!("{} hazır", info.tag),
+        UpdateChannel::SourceBuild { remote_sha, .. } => {
+            format!("Yeni commit ({}) hazır", short_sha(remote_sha))
+        }
+    }
+}
+
+pub fn format_up_to_date_source(channel: UpToDateChannel) -> &'static str {
+    match channel {
+        UpToDateChannel::Release => "GitHub Release",
+        UpToDateChannel::SourceBuild => "Kaynaktan kontrol",
+    }
+}
+
+pub fn is_log_tool_active(
+    selected_tool: Option<&str>,
+    runtimes: &BTreeMap<String, ToolRuntime>,
+    self_update: &SelfUpdateUiState,
+) -> bool {
+    if selected_tool == Some(SELF_UPDATE_TOOL_ID) {
+        return self_update.is_updating();
+    }
+    selected_tool.is_some_and(|id| runtimes.get(id).is_some_and(|rt| rt.building))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolFilter {
@@ -385,9 +504,13 @@ pub fn initial_runtimes(
 #[cfg(test)]
 mod tests {
     use super::{
-        ToolBadgeKind, ToolFilter, ToolRuntime, compute_counts, matches_search, short_sha,
+        SELF_UPDATE_TOOL_ID, SelfUpdateUiState, ToolBadgeKind, ToolFilter, ToolRuntime,
+        compute_counts, format_build_version, format_update_source, is_log_tool_active,
+        matches_search, short_sha,
     };
+    use crate::theme::ThemePalette;
     use launcher_catalog::{Catalog, ToolKind, ToolStatus};
+    use launcher_self_update::{ReleaseFallbackReason, UpToDateChannel, UpdateChannel};
     use std::collections::BTreeMap;
 
     const SHA_OLD: &str = "8c12e04aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -467,5 +590,51 @@ mod tests {
         assert!(matches_search(kb, "KNOWLEDGE"));
         assert!(matches_search(kb, "cargo_bin"));
         assert!(!matches_search(kb, "notion"));
+    }
+
+    #[test]
+    fn self_update_state_labels_and_header_pill_are_consistent() {
+        let palette = ThemePalette::resolve(launcher_catalog::ThemePreference::Dark, "blue", true);
+        let ch = UpdateChannel::SourceBuild {
+            remote_sha: SHA_NEW.to_owned(),
+            fallback_reason: ReleaseFallbackReason::NotFoundOrPrivate,
+        };
+        assert_eq!(SelfUpdateUiState::Idle.header_pill_label(), None);
+        assert_eq!(SelfUpdateUiState::Checking.header_pill_label(), None);
+        assert_eq!(
+            SelfUpdateUiState::UpToDate(UpToDateChannel::Release).header_pill_label(),
+            None
+        );
+        let avail = SelfUpdateUiState::Available(ch.clone());
+        assert_eq!(avail.header_pill_label(), Some("Güncelleme var"));
+        assert_eq!(avail.badge_color(&palette), palette.status_warning);
+        assert!(avail.can_check());
+        let upd = SelfUpdateUiState::Updating(ch.clone());
+        assert!(upd.is_busy() && !upd.can_check());
+        assert_eq!(format_update_source(&ch), "Kaynaktan Derleme");
+        assert_eq!(
+            format_build_version("0.1.0", Some(SHA_OLD)),
+            "dev-launcher v0.1.0 (8c12e04)"
+        );
+        assert_eq!(format_build_version("0.1.0", None), "dev-launcher v0.1.0");
+    }
+
+    #[test]
+    fn log_drawer_reports_active_stream_for_self_update_only_while_updating() {
+        let channel = UpdateChannel::SourceBuild {
+            remote_sha: SHA_NEW.to_owned(),
+            fallback_reason: ReleaseFallbackReason::NotFoundOrPrivate,
+        };
+        let runtimes = BTreeMap::new();
+        assert!(!is_log_tool_active(
+            Some(SELF_UPDATE_TOOL_ID),
+            &runtimes,
+            &SelfUpdateUiState::Checking
+        ));
+        assert!(is_log_tool_active(
+            Some(SELF_UPDATE_TOOL_ID),
+            &runtimes,
+            &SelfUpdateUiState::Updating(channel)
+        ));
     }
 }

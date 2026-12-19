@@ -9,6 +9,7 @@ gpui-kit.workspace = true
 launcher-catalog.workspace = true
 launcher-installer.workspace = true
 launcher-platform.workspace = true
+launcher-self-update.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-kit = { version = "=0.11.0", default-features = false, features = ["x11"] }

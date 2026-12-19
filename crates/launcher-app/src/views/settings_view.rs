@@ -5,11 +5,15 @@ use gpui_kit::{
 use launcher_catalog::ThemePreference;
 
 use crate::app::LauncherApp;
-use crate::state::SettingsSection;
+use crate::state::{
+    BUILD_SHA, BUILD_VERSION, SELF_UPDATE_TOOL_ID, SelfUpdateUiState, SettingsSection,
+    format_build_version, format_candidate_summary, format_up_to_date_source, format_update_source,
+};
 use crate::theme::{AccentPreset, ThemePalette};
 use crate::views::catalog_settings::render_tools_catalog_section;
 use crate::widgets::{
-    ButtonKind, action_button, indeterminate_bar, industrial_switch, status_badge,
+    ButtonKind, action_button, app_emblem, disabled_action_button, indeterminate_bar,
+    industrial_switch, status_badge,
 };
 
 pub fn render_settings_view(
@@ -37,47 +41,57 @@ pub fn render_settings_view(
         );
 
     let active_section = app.settings_section();
+    let has_self_update = app.self_update_state().header_pill_label().is_some();
     for section in SettingsSection::ALL {
         let selected = *section == active_section;
         let sec = *section;
-        sidebar = sidebar.child(
-            div()
-                .id(gpui_kit::ElementId::Name(
-                    format!("sec-{}", sec.label()).into(),
-                ))
-                .cursor_pointer()
-                .px(px(12.0))
-                .h(px(34.0))
-                .rounded(px(4.0))
-                .bg(if selected {
-                    palette.surface_card
-                } else {
-                    palette.surface_canvas
-                })
-                .border_1()
-                .border_color(if selected {
-                    palette.border_subtle
-                } else {
-                    palette.surface_canvas
-                })
-                .flex()
-                .items_center()
-                .text_size(px(13.0))
-                .font_weight(if selected {
-                    gpui_kit::FontWeight::MEDIUM
-                } else {
-                    gpui_kit::FontWeight::NORMAL
-                })
-                .text_color(if selected {
-                    palette.text_primary
-                } else {
-                    palette.text_secondary
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_settings_section(sec, window, cx);
-                }))
-                .child(sec.label()),
-        );
+        let mut item = div()
+            .id(gpui_kit::ElementId::Name(
+                format!("sec-{}", sec.label()).into(),
+            ))
+            .cursor_pointer()
+            .px(px(12.0))
+            .h(px(34.0))
+            .rounded(px(4.0))
+            .bg(if selected {
+                palette.surface_card
+            } else {
+                palette.surface_canvas
+            })
+            .border_1()
+            .border_color(if selected {
+                palette.border_subtle
+            } else {
+                palette.surface_canvas
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(13.0))
+            .font_weight(if selected {
+                gpui_kit::FontWeight::MEDIUM
+            } else {
+                gpui_kit::FontWeight::NORMAL
+            })
+            .text_color(if selected {
+                palette.text_primary
+            } else {
+                palette.text_secondary
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_settings_section(sec, window, cx);
+            }))
+            .child(sec.label());
+        if sec == SettingsSection::About && has_self_update {
+            item = item.child(
+                div()
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded(px(3.0))
+                    .bg(palette.status_warning),
+            );
+        }
+        sidebar = sidebar.child(item);
     }
 
     let section_body = match active_section {
@@ -86,7 +100,7 @@ pub fn render_settings_view(
         SettingsSection::Sources => render_sources_section(app, palette, cx),
         SettingsSection::AutoUpdate => render_auto_update_section(app, palette, cx),
         SettingsSection::Prerequisites => render_prerequisites_section(app, palette, cx),
-        SettingsSection::About => render_about_section(app, palette),
+        SettingsSection::About => render_about_section(app, palette, cx),
     };
 
     let content = div()
@@ -616,43 +630,236 @@ fn render_prerequisites_section(
         .child(row)
 }
 
-fn render_about_section(app: &LauncherApp, palette: &ThemePalette) -> Div {
+fn render_about_section(
+    app: &LauncherApp,
+    palette: &ThemePalette,
+    cx: &mut Context<LauncherApp>,
+) -> Div {
+    let state = app.self_update_state();
+    let header = render_about_header(state, palette);
+    let update_card = render_self_update_card(app, palette, cx);
+    let paths_block = render_about_paths(app, palette);
     div()
         .flex()
         .flex_col()
+        .gap(px(16.0))
+        .child(header)
+        .child(update_card)
+        .child(paths_block)
+}
+
+fn render_about_header(state: &SelfUpdateUiState, palette: &ThemePalette) -> Div {
+    let mut title_col = div().flex().flex_col().gap(px(2.0)).child(
+        div()
+            .text_size(px(16.0))
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+            .text_color(palette.text_primary)
+            .child(format_build_version(BUILD_VERSION, BUILD_SHA)),
+    );
+    if cfg!(debug_assertions) {
+        title_col = title_col.child(muted_text("Geliştirme derlemesi", 11.0, palette));
+    }
+    let left = div()
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .child(app_emblem(palette, 48.0))
+        .child(title_col);
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(left)
+        .child(status_badge(
+            state.badge_label(),
+            state.badge_color(palette),
+            palette,
+        ))
+}
+
+fn muted_text(text: impl Into<String>, size: f32, palette: &ThemePalette) -> Div {
+    div()
+        .text_size(px(size))
+        .text_color(palette.text_secondary)
+        .child(text.into())
+}
+
+fn render_self_update_card(
+    app: &LauncherApp,
+    palette: &ThemePalette,
+    cx: &mut Context<LauncherApp>,
+) -> Div {
+    let state = app.self_update_state();
+    let body = render_self_update_message(state, app.self_update_stage(), palette);
+    let actions = render_self_update_actions(state, palette, cx);
+    div()
+        .p(px(14.0))
+        .bg(palette.surface_inset)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .rounded(px(4.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(body)
+        .child(actions)
+}
+
+fn render_self_update_message(
+    state: &SelfUpdateUiState,
+    stage: Option<&str>,
+    palette: &ThemePalette,
+) -> Div {
+    let base = div().flex().flex_col().gap(px(6.0));
+    match state {
+        SelfUpdateUiState::Idle => base.child(muted_text(
+            "Henüz güncelleme kontrolü yapılmadı.",
+            12.0,
+            palette,
+        )),
+        SelfUpdateUiState::Checking => base.child(indeterminate_bar(palette)).child(muted_text(
+            "Yeni dev-launcher sürümü kontrol ediliyor…",
+            12.0,
+            palette,
+        )),
+        SelfUpdateUiState::UpToDate(ch) => base.child(colored_text(
+            format!(
+                "En güncel sürümü kullanıyorsunuz ({}).",
+                format_up_to_date_source(*ch)
+            ),
+            palette.status_success,
+        )),
+        SelfUpdateUiState::Available(ch) => render_available_message(base, ch, palette),
+        SelfUpdateUiState::Updating(_) => base.child(indeterminate_bar(palette)).child(muted_text(
+            stage.unwrap_or("Güncelleme uygulanıyor…"),
+            12.0,
+            palette,
+        )),
+        SelfUpdateUiState::Error(msg) => {
+            base.child(colored_text(msg.clone(), palette.status_error))
+        }
+    }
+}
+
+fn render_available_message(
+    base: Div,
+    channel: &launcher_self_update::UpdateChannel,
+    palette: &ThemePalette,
+) -> Div {
+    let title = div()
+        .text_size(px(13.0))
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(palette.text_primary)
+        .child(format_candidate_summary(channel));
+    base.child(title).child(muted_text(
+        format!("Kaynak: {}", format_update_source(channel)),
+        12.0,
+        palette,
+    ))
+}
+
+fn colored_text(text: String, color: gpui_kit::Hsla) -> Div {
+    div().text_size(px(12.0)).text_color(color).child(text)
+}
+
+fn render_self_update_actions(
+    state: &SelfUpdateUiState,
+    palette: &ThemePalette,
+    cx: &mut Context<LauncherApp>,
+) -> Div {
+    let e_check = cx.entity().clone();
+    let check_btn = if state.can_check() {
+        action_button(
+            "btn-self-update-check",
+            state.check_button_label(),
+            ButtonKind::Inset,
+            palette,
+            move |_, cx| {
+                e_check.update(cx, |this, cx| this.check_self_update(cx));
+            },
+        )
+    } else {
+        disabled_action_button(state.check_button_label(), ButtonKind::Inset, palette)
+    };
+    let mut row = div().flex().flex_wrap().gap(px(8.0)).child(check_btn);
+    if matches!(state, SelfUpdateUiState::Available(_)) {
+        let e_apply = cx.entity().clone();
+        row = row.child(action_button(
+            "btn-self-update-apply",
+            state.update_button_label(),
+            ButtonKind::Solid,
+            palette,
+            move |_, cx| {
+                e_apply.update(cx, |this, cx| this.start_self_update(cx));
+            },
+        ));
+    } else if state.is_updating() {
+        row = append_updating_actions(row, (state, palette), cx);
+    }
+    row
+}
+
+fn append_updating_actions(
+    row: Div,
+    style: (&SelfUpdateUiState, &ThemePalette),
+    cx: &mut Context<LauncherApp>,
+) -> Div {
+    let (state, palette) = style;
+    let e_log = cx.entity().clone();
+    let e_cancel = cx.entity().clone();
+    row.child(disabled_action_button(
+        state.update_button_label(),
+        ButtonKind::Inset,
+        palette,
+    ))
+    .child(action_button(
+        "btn-self-update-log",
+        "Logu Gör",
+        ButtonKind::Inset,
+        palette,
+        move |_, cx| {
+            e_log.update(cx, |this, cx| {
+                this.open_log_for_tool(SELF_UPDATE_TOOL_ID, cx)
+            });
+        },
+    ))
+    .child(action_button(
+        "btn-self-update-cancel",
+        "İptal",
+        ButtonKind::DangerOutline,
+        palette,
+        move |_, cx| {
+            e_cancel.update(cx, |this, cx| this.cancel_self_update(cx));
+        },
+    ))
+}
+
+fn render_about_paths(app: &LauncherApp, palette: &ThemePalette) -> Div {
+    div()
+        .pt(px(12.0))
+        .border_t_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .flex_col()
         .gap(px(6.0))
-        .child(
-            div()
-                .text_size(px(14.0))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(palette.text_primary)
-                .child(format!("dev-launcher v{}", env!("CARGO_PKG_VERSION"))),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(palette.text_secondary)
-                .child(format!(
-                    "Ayar dosyası: {}",
-                    app.paths().settings_file().display()
-                )),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(palette.text_secondary)
-                .child(format!(
-                    "Kurulum kaydı: {}",
-                    app.paths().installed_file().display()
-                )),
-        )
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(palette.text_secondary)
-                .child(format!(
-                    "Kullanıcı kataloğu: {}",
-                    app.paths().user_catalog_file().display()
-                )),
-        )
+        .child(about_path_line(
+            "Ayar dosyası",
+            &app.paths().settings_file().display().to_string(),
+            palette,
+        ))
+        .child(about_path_line(
+            "Kurulum kaydı",
+            &app.paths().installed_file().display().to_string(),
+            palette,
+        ))
+        .child(about_path_line(
+            "Kullanıcı kataloğu",
+            &app.paths().user_catalog_file().display().to_string(),
+            palette,
+        ))
+}
+
+fn about_path_line(label: &str, path: &str, palette: &ThemePalette) -> Div {
+    muted_text(format!("{label}: {path}"), 12.0, palette)
 }

@@ -118,6 +118,20 @@ pub fn render_global_header(
         ButtonKind::Inset
     };
 
+    let mut right_actions = div().flex().items_center().gap(px(10.0));
+    if let Some(label) = app.self_update_state().header_pill_label() {
+        right_actions = right_actions.child(self_update_pill(label, palette, cx));
+    }
+    right_actions = right_actions.child(prereq_button).child(action_button(
+        "header-live-log",
+        "Canlı Log",
+        log_kind,
+        palette,
+        move |_, cx| {
+            e_log.update(cx, |this, cx| this.toggle_log_drawer(cx));
+        },
+    ));
+
     div()
         .w_full()
         .h(px(54.0))
@@ -153,22 +167,45 @@ pub fn render_global_header(
                 .child(tabs),
         )
         .child(search_box)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(prereq_button)
-                .child(action_button(
-                    "header-live-log",
-                    "Canlı Log",
-                    log_kind,
-                    palette,
-                    move |_, cx| {
-                        e_log.update(cx, |this, cx| this.toggle_log_drawer(cx));
-                    },
-                )),
-        )
+        .child(right_actions)
+}
+
+fn self_update_pill(
+    label: &str,
+    palette: &ThemePalette,
+    cx: &mut Context<LauncherApp>,
+) -> impl IntoElement + use<> {
+    let e_about = cx.entity().clone();
+    let hover_bg = palette.surface_hover;
+    let dot = div()
+        .w(px(7.0))
+        .h(px(7.0))
+        .rounded(px(4.0))
+        .bg(palette.status_warning);
+    div()
+        .id("header-self-update")
+        .cursor_pointer()
+        .h(px(32.0))
+        .px(px(12.0))
+        .rounded(px(4.0))
+        .bg(palette.surface_inset)
+        .border_1()
+        .border_color(palette.status_warning)
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .text_size(px(12.0))
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(palette.text_primary)
+        .whitespace_nowrap()
+        .hover(move |style| style.bg(hover_bg))
+        .on_click(move |_, window, cx| {
+            e_about.update(cx, |this, cx| {
+                this.open_settings_section(SettingsSection::About, window, cx)
+            });
+        })
+        .child(dot)
+        .child(label.to_owned())
 }
 
 fn header_tab<F>(
