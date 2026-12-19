@@ -1,0 +1,199 @@
+use std::process::Command;
+
+use crate::error::CatalogError;
+use crate::manifest::{Catalog, ToolSpec};
+use crate::state::InstalledState;
+
+const COMMIT_SHA_HEX_LEN: usize = 40;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolStatus {
+    NotInstalled,
+    UpToDate {
+        commit_sha: String,
+    },
+    UpdateAvailable {
+        installed_sha: String,
+        remote_sha: String,
+    },
+    CheckFailed {
+        installed_sha: Option<String>,
+        reason: String,
+    },
+}
+
+pub trait RemoteCommitLookup {
+    fn latest_commit_sha(&self, repo_url: &str, branch: &str) -> Result<String, CatalogError>;
+}
+
+pub fn parse_ls_remote_sha(stdout: &str) -> Option<String> {
+    let first_line = stdout.lines().next()?.trim();
+    let sha = first_line.split_whitespace().next()?;
+    let is_valid =
+        sha.len() == COMMIT_SHA_HEX_LEN && sha.bytes().all(|byte| byte.is_ascii_hexdigit());
+    is_valid.then(|| sha.to_ascii_lowercase())
+}
+
+pub struct GitLsRemoteLookup;
+
+impl RemoteCommitLookup for GitLsRemoteLookup {
+    fn latest_commit_sha(&self, repo_url: &str, branch: &str) -> Result<String, CatalogError> {
+        let ref_spec = format!("refs/heads/{branch}");
+        let output = Command::new("git")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["ls-remote", repo_url, &ref_spec])
+            .output()
+            .map_err(|err| CatalogError::RemoteLookupFailed {
+                repo: repo_url.to_owned(),
+                message: err.to_string(),
+            })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(CatalogError::RemoteLookupFailed {
+                repo: repo_url.to_owned(),
+                message: if stderr.is_empty() {
+                    format!("git ls-remote exited with status {}", output.status)
+                } else {
+                    stderr
+                },
+            });
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_ls_remote_sha(&stdout).ok_or_else(|| CatalogError::RemoteLookupFailed {
+            repo: repo_url.to_owned(),
+            message: format!("could not parse commit SHA for {ref_spec}"),
+        })
+    }
+}
+
+pub fn evaluate_tool_status(
+    spec: &ToolSpec,
+    installed: &InstalledState,
+    lookup: &dyn RemoteCommitLookup,
+) -> ToolStatus {
+    let installed_sha = installed
+        .get(spec.id())
+        .map(|record| record.commit_sha().to_ascii_lowercase());
+
+    let Some(local_sha) = installed_sha else {
+        return ToolStatus::NotInstalled;
+    };
+
+    match lookup.latest_commit_sha(&spec.github_https_url(), spec.branch()) {
+        Ok(remote_sha) => {
+            let normalized_remote = remote_sha.to_ascii_lowercase();
+            if local_sha == normalized_remote {
+                ToolStatus::UpToDate {
+                    commit_sha: local_sha,
+                }
+            } else {
+                ToolStatus::UpdateAvailable {
+                    installed_sha: local_sha,
+                    remote_sha: normalized_remote,
+                }
+            }
+        }
+        Err(err) => ToolStatus::CheckFailed {
+            installed_sha: Some(local_sha),
+            reason: err.to_string(),
+        },
+    }
+}
+
+pub fn evaluate_catalog(
+    catalog: &Catalog,
+    installed: &InstalledState,
+    lookup: &dyn RemoteCommitLookup,
+) -> Vec<(String, ToolStatus)> {
+    catalog
+        .tools()
+        .iter()
+        .map(|spec| {
+            let status = evaluate_tool_status(spec, installed, lookup);
+            (spec.id().to_owned(), status)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        RemoteCommitLookup, ToolStatus, evaluate_catalog, evaluate_tool_status, parse_ls_remote_sha,
+    };
+    use crate::error::CatalogError;
+    use crate::manifest::Catalog;
+    use crate::state::{InstalledRecord, InstalledState};
+
+    const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    struct StubLookup(Result<String, String>);
+
+    impl RemoteCommitLookup for StubLookup {
+        fn latest_commit_sha(&self, repo_url: &str, _branch: &str) -> Result<String, CatalogError> {
+            self.0
+                .clone()
+                .map_err(|message| CatalogError::RemoteLookupFailed {
+                    repo: repo_url.to_owned(),
+                    message,
+                })
+        }
+    }
+
+    #[test]
+    fn parses_valid_and_rejects_invalid_ls_remote_output() {
+        let valid = format!("{SHA_A}\trefs/heads/main\n");
+        assert_eq!(parse_ls_remote_sha(&valid), Some(SHA_A.to_owned()));
+
+        let upper = format!("{}\trefs/heads/main\n", SHA_A.to_ascii_uppercase());
+        assert_eq!(parse_ls_remote_sha(&upper), Some(SHA_A.to_owned()));
+
+        assert_eq!(parse_ls_remote_sha(""), None);
+        assert_eq!(parse_ls_remote_sha("not-a-sha\trefs/heads/main\n"), None);
+        assert_eq!(parse_ls_remote_sha("123456\trefs/heads/main\n"), None);
+    }
+
+    #[test]
+    fn evaluates_not_installed_up_to_date_update_available_and_failed() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let kb = catalog.find("kb").expect("kb exists");
+        let empty = InstalledState::default();
+
+        let status = evaluate_tool_status(kb, &empty, &StubLookup(Ok(SHA_A.to_owned())));
+        assert_eq!(status, ToolStatus::NotInstalled);
+
+        let mut installed = InstalledState::default();
+        installed.record("kb", InstalledRecord::new(SHA_A, 1_700_000_000, None));
+
+        let up_to_date = evaluate_tool_status(kb, &installed, &StubLookup(Ok(SHA_A.to_owned())));
+        assert_eq!(
+            up_to_date,
+            ToolStatus::UpToDate {
+                commit_sha: SHA_A.to_owned()
+            }
+        );
+
+        let update = evaluate_tool_status(kb, &installed, &StubLookup(Ok(SHA_B.to_owned())));
+        assert_eq!(
+            update,
+            ToolStatus::UpdateAvailable {
+                installed_sha: SHA_A.to_owned(),
+                remote_sha: SHA_B.to_owned(),
+            }
+        );
+
+        let failed = evaluate_tool_status(kb, &installed, &StubLookup(Err("offline".to_owned())));
+        assert!(matches!(
+            failed,
+            ToolStatus::CheckFailed {
+                installed_sha: Some(ref sha),
+                ref reason,
+            } if sha == SHA_A && reason.contains("offline")
+        ));
+
+        let all = evaluate_catalog(&catalog, &installed, &StubLookup(Ok(SHA_A.to_owned())));
+        assert_eq!(all.len(), 7);
+    }
+}
