@@ -225,7 +225,7 @@ mod tests {
         let loaded = UserCatalog::load_or_default(&path).expect("reload user catalog");
         let effective = Catalog::resolve(&bundled, &loaded).expect("resolve catalog");
 
-        assert_eq!(effective.tools().len(), 8);
+        assert_eq!(effective.tools().len(), 9);
         let kb = effective.find("kb").expect("kb present");
         assert_eq!(kb.description(), "Benim güncellenmiş açıklamam");
         assert_eq!(kb.git_url(), "git@github.com:me/knowledge-bank-fork.git");

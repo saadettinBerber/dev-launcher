@@ -7,7 +7,7 @@ use launcher_catalog::ToolKind;
 #[derive(Debug, Parser)]
 #[command(
     name = "dev-launcher-cli",
-    version,
+    version = env!("DEV_LAUNCHER_CLI_VERSION"),
     about = "Agent-friendly CLI for dev-launcher"
 )]
 pub(crate) struct Cli {

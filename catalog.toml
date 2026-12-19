@@ -69,3 +69,15 @@ repo = "saadettinBerber/dsh-bridge"
 branch = "main"
 kind = "script_tool"
 requires = ["node", "dsh"]
+
+[[tool]]
+id = "check-it"
+name = "Check It"
+description = "Değişiklik odaklı çoklu araç kod denetim CLI orkestratörü"
+repo = "saadettinBerber/check-it"
+branch = "main"
+kind = "cargo_bin"
+crate_path = "crates/check-it-cli"
+binary = "check-it"
+clean_target = true
+icon = { type = "monogram", text = "CI" }

@@ -201,8 +201,8 @@ pub const GUIDE_ENTRIES: &[GuideEntry] = &[
         id: "bundled-vs-user-catalog",
         category: GuideCategory::Catalog,
         tag: "KATALOG",
-        question: "Gömülü 7 araç (catalog.toml) ile user_catalog.json arasındaki fark nedir?",
-        answer: "catalog.toml uygulama içindeki varsayılan 7 aracı tutar. Ayarlar → Araçlar ve Katalog üzerinden yaptığınız düzenlemeler, özel simgeler (icons/) ve eklediğiniz yeni depolar user_catalog.json dosyasına yazılır. \"Varsayılana Dön\" yalnızca gömülü aracın yerel değişikliğini sıfırlar.",
+        question: "Gömülü 8 araç (catalog.toml) ile user_catalog.json arasındaki fark nedir?",
+        answer: "catalog.toml uygulama içindeki varsayılan 8 aracı tutar. Ayarlar → Araçlar ve Katalog üzerinden yaptığınız düzenlemeler, özel simgeler (icons/) ve eklediğiniz yeni depolar user_catalog.json dosyasına yazılır. \"Varsayılana Dön\" yalnızca gömülü aracın yerel değişikliğini sıfırlar.",
         chips: &[
             GuideChip {
                 text: "catalog.toml",

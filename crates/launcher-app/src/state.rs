@@ -7,13 +7,14 @@ use launcher_catalog::{
     ToolStatus,
 };
 use launcher_platform::PrerequisiteStatus;
-use launcher_self_update::{UpToDateChannel, UpdateChannel};
+use launcher_self_update::{BuildInfo, UpToDateChannel, UpdateChannel};
 
 use crate::guide::fold_turkish_lower;
 use crate::theme::ThemePalette;
 use crate::widgets::ButtonKind;
 
 pub const SELF_UPDATE_TOOL_ID: &str = "dev-launcher";
+pub const CLI_SELF_UPDATE_TOOL_ID: &str = "dev-launcher-cli";
 pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BUILD_SHA: Option<&str> = option_env!("DEV_LAUNCHER_BUILD_SHA");
 
@@ -90,6 +91,102 @@ impl SelfUpdateUiState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum CliSelfUpdateUiState {
+    #[default]
+    Idle,
+    Checking,
+    NotInstalled(UpdateChannel),
+    UpToDate(UpToDateChannel),
+    Available(UpdateChannel),
+    Installing(UpdateChannel),
+    Updating(UpdateChannel),
+    Error(String),
+}
+
+impl CliSelfUpdateUiState {
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking | Self::Installing(_) | Self::Updating(_)
+        )
+    }
+
+    pub fn is_applying(&self) -> bool {
+        matches!(self, Self::Installing(_) | Self::Updating(_))
+    }
+
+    pub fn can_check(&self) -> bool {
+        !self.is_busy()
+    }
+
+    pub fn has_update_available(&self) -> bool {
+        matches!(self, Self::Available(_))
+    }
+
+    pub fn action_channel(&self) -> Option<&UpdateChannel> {
+        match self {
+            Self::NotInstalled(channel) | Self::Available(channel) => Some(channel),
+            _ => None,
+        }
+    }
+
+    pub fn badge_label(&self) -> &'static str {
+        match self {
+            Self::Idle => "BEKLİYOR",
+            Self::Checking => "KONTROL EDİLİYOR",
+            Self::NotInstalled(_) => "KURULU DEĞİL",
+            Self::UpToDate(_) => "GÜNCEL",
+            Self::Available(_) => "GÜNCELLEME VAR",
+            Self::Installing(_) => "KURULUYOR",
+            Self::Updating(_) => "GÜNCELLENİYOR",
+            Self::Error(_) => "HATA",
+        }
+    }
+
+    pub fn badge_color(&self, palette: &ThemePalette) -> Hsla {
+        match self {
+            Self::Idle => palette.text_secondary,
+            Self::Checking | Self::Installing(_) | Self::Updating(_) => palette.accent_text,
+            Self::UpToDate(_) => palette.status_success,
+            Self::NotInstalled(_) | Self::Available(_) => palette.status_warning,
+            Self::Error(_) => palette.status_error,
+        }
+    }
+
+    pub fn check_button_label(&self) -> &'static str {
+        if matches!(self, Self::Checking) {
+            "Kontrol Ediliyor…"
+        } else {
+            "Kontrol Et"
+        }
+    }
+
+    pub fn primary_button_label(&self) -> &'static str {
+        match self {
+            Self::NotInstalled(_) => "CLI'ı Kur",
+            Self::Installing(_) => "Kuruluyor…",
+            Self::Updating(_) => "Güncelleniyor…",
+            _ => "CLI'ı Güncelle",
+        }
+    }
+}
+
+pub fn format_cli_build_version(build: Option<&BuildInfo>) -> String {
+    let Some(info) = build else {
+        return "Sistemde kurulu değil".to_owned();
+    };
+    match info
+        .commit_sha
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(commit) => format!("dev-launcher-cli v{} ({})", info.version, short_sha(commit)),
+        None => format!("dev-launcher-cli v{}", info.version),
+    }
+}
+
 pub fn format_build_version(version: &str, sha: Option<&str>) -> String {
     match sha.map(str::trim).filter(|value| !value.is_empty()) {
         Some(commit) => format!("dev-launcher v{version} ({})", short_sha(commit)),
@@ -133,10 +230,14 @@ pub fn format_up_to_date_source(channel: UpToDateChannel) -> &'static str {
 pub fn is_log_tool_active(
     selected_tool: Option<&str>,
     runtimes: &BTreeMap<String, ToolRuntime>,
-    self_update: &SelfUpdateUiState,
+    self_updates: (&SelfUpdateUiState, &CliSelfUpdateUiState),
 ) -> bool {
+    let (self_update, cli_self_update) = self_updates;
     if selected_tool == Some(SELF_UPDATE_TOOL_ID) {
         return self_update.is_updating();
+    }
+    if selected_tool == Some(CLI_SELF_UPDATE_TOOL_ID) {
+        return cli_self_update.is_applying();
     }
     selected_tool.is_some_and(|id| runtimes.get(id).is_some_and(|rt| rt.building))
 }
@@ -214,7 +315,7 @@ impl SettingsSection {
             }
             Self::Prerequisites => "sistem önkoşulları önkoşulları tara path hazır eksik",
             Self::About => {
-                "hakkında sürüm güncelleme kanalı kararlı release geliştirme main güncelleme kontrol et yeniden başlat github release kaynaktan derleme ayar dosyası kurulum kaydı kullanıcı kataloğu settings.json installed.json user_catalog.json dev-launcher"
+                "hakkında sürüm güncelleme kanalı kararlı release geliştirme main güncelleme kontrol et yeniden başlat github release kaynaktan derleme ayar dosyası kurulum kaydı kullanıcı kataloğu settings.json installed.json user_catalog.json dev-launcher cli dev-launcher-cli komut satırı"
             }
         }
     }
@@ -1356,9 +1457,9 @@ mod tests {
         );
 
         let counts = compute_counts(catalog.tools(), &runtimes);
-        assert_eq!(counts.all, 7);
+        assert_eq!(counts.all, 8);
         assert_eq!(counts.installed, 3);
-        assert_eq!(counts.missing, 4);
+        assert_eq!(counts.missing, 5);
         assert_eq!(counts.updates, 2);
         assert_eq!(counts.building, 1);
         assert_eq!(counts.errors, 0);
@@ -1423,13 +1524,96 @@ mod tests {
         assert!(!is_log_tool_active(
             Some(SELF_UPDATE_TOOL_ID),
             &runtimes,
-            &SelfUpdateUiState::Checking
+            (
+                &SelfUpdateUiState::Checking,
+                &super::CliSelfUpdateUiState::Idle
+            ),
         ));
         assert!(is_log_tool_active(
             Some(SELF_UPDATE_TOOL_ID),
             &runtimes,
-            &SelfUpdateUiState::Updating(channel)
+            (
+                &SelfUpdateUiState::Updating(channel.clone()),
+                &super::CliSelfUpdateUiState::Idle,
+            ),
         ));
+        assert!(!is_log_tool_active(
+            Some(super::CLI_SELF_UPDATE_TOOL_ID),
+            &runtimes,
+            (
+                &SelfUpdateUiState::Idle,
+                &super::CliSelfUpdateUiState::Checking
+            ),
+        ));
+        assert!(is_log_tool_active(
+            Some(super::CLI_SELF_UPDATE_TOOL_ID),
+            &runtimes,
+            (
+                &SelfUpdateUiState::Idle,
+                &super::CliSelfUpdateUiState::Installing(channel.clone()),
+            ),
+        ));
+        assert!(is_log_tool_active(
+            Some(super::CLI_SELF_UPDATE_TOOL_ID),
+            &runtimes,
+            (
+                &SelfUpdateUiState::Idle,
+                &super::CliSelfUpdateUiState::Updating(channel),
+            ),
+        ));
+    }
+
+    #[test]
+    fn cli_self_update_state_and_version_formatting_are_consistent() {
+        let palette = ThemePalette::resolve(launcher_catalog::ThemePreference::Dark, "blue", true);
+        let ch = UpdateChannel::SourceBuild {
+            remote_sha: SHA_NEW.to_owned(),
+            fallback_reason: ReleaseFallbackReason::NotFoundOrPrivate,
+        };
+        assert_eq!(
+            super::format_cli_build_version(None),
+            "Sistemde kurulu değil"
+        );
+        let build =
+            launcher_self_update::BuildInfo::from_compile_env("0.1.0", Some(SHA_OLD), false)
+                .expect("valid build info");
+        assert_eq!(
+            super::format_cli_build_version(Some(&build)),
+            "dev-launcher-cli v0.1.0 (8c12e04)"
+        );
+        let build_no_sha = launcher_self_update::BuildInfo::from_compile_env("0.1.0", None, false)
+            .expect("valid build info");
+        assert_eq!(
+            super::format_cli_build_version(Some(&build_no_sha)),
+            "dev-launcher-cli v0.1.0"
+        );
+
+        let missing = super::CliSelfUpdateUiState::NotInstalled(ch.clone());
+        assert_eq!(missing.badge_label(), "KURULU DEĞİL");
+        assert_eq!(missing.primary_button_label(), "CLI'ı Kur");
+        assert_eq!(missing.badge_color(&palette), palette.status_warning);
+        assert!(missing.action_channel().is_some());
+        assert!(!missing.has_update_available());
+
+        let avail = super::CliSelfUpdateUiState::Available(ch.clone());
+        assert_eq!(avail.badge_label(), "GÜNCELLEME VAR");
+        assert_eq!(avail.primary_button_label(), "CLI'ı Güncelle");
+        assert!(avail.has_update_available());
+
+        let installing = super::CliSelfUpdateUiState::Installing(ch.clone());
+        assert!(installing.is_busy() && installing.is_applying() && !installing.can_check());
+        assert_eq!(installing.primary_button_label(), "Kuruluyor…");
+
+        let updating = super::CliSelfUpdateUiState::Updating(ch);
+        assert!(updating.is_busy() && updating.is_applying() && !updating.can_check());
+        assert_eq!(updating.primary_button_label(), "Güncelleniyor…");
+
+        let tools = vec![];
+        let prereqs = vec![];
+        assert_eq!(
+            matching_settings_sections("cli", &tools, &prereqs),
+            vec![SettingsSection::About]
+        );
     }
 
     fn external_runtime(path: &str, version: ExternalVersionState) -> ToolRuntime {

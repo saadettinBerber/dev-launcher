@@ -574,7 +574,7 @@ mod tests {
         ));
 
         let all = evaluate_catalog(&catalog, &installed, &StubLookup(Ok(SHA_A.to_owned())));
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 8);
     }
 
     #[test]

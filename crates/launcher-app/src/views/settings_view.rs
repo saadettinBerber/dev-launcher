@@ -6,9 +6,10 @@ use launcher_catalog::{SelfUpdateChannelPreference, ThemePreference};
 
 use crate::app::LauncherApp;
 use crate::state::{
-    BUILD_SHA, BUILD_VERSION, SELF_UPDATE_TOOL_ID, SelfUpdateUiState, SettingsSection,
-    effective_settings_section, format_build_version, format_candidate_summary_with_current,
-    format_up_to_date_source, format_update_source, matching_settings_sections,
+    BUILD_SHA, BUILD_VERSION, CLI_SELF_UPDATE_TOOL_ID, CliSelfUpdateUiState, SELF_UPDATE_TOOL_ID,
+    SelfUpdateUiState, SettingsSection, effective_settings_section, format_build_version,
+    format_candidate_summary_with_current, format_cli_build_version, format_up_to_date_source,
+    format_update_source, matching_settings_sections,
 };
 use crate::theme::{AccentPreset, ThemePalette};
 use crate::views::catalog_settings::render_tools_catalog_section;
@@ -44,7 +45,8 @@ pub fn render_settings_view(
 
     let matching = matching_settings_sections(query, app.catalog().tools(), app.prerequisites());
     let displayed = effective_settings_section(app.settings_section(), &matching);
-    let has_self_update = app.self_update_state().header_pill_label().is_some();
+    let has_self_update = app.self_update_state().header_pill_label().is_some()
+        || app.cli_self_update_state().has_update_available();
     if matching.is_empty() {
         sidebar = sidebar.child(
             div()
@@ -843,19 +845,68 @@ fn render_about_section(
 ) -> Div {
     let state = app.self_update_state();
     let channel_pref = app.settings().self_update_channel();
+    let any_applying = app.is_any_self_update_applying();
     let header = render_about_header(state, channel_pref, palette);
-    let channel_section = render_update_channel_section(channel_pref, state, palette, cx);
-    let update_card = render_self_update_card(app, palette, cx);
+    let channel_section = render_update_channel_section((channel_pref, any_applying), palette, cx);
+    let desktop_card = render_self_update_card(app, palette, cx);
+    let cli_card = render_cli_self_update_card(app, palette, cx);
     let paths_block = render_about_paths(app, palette);
-    div()
+    let mut section = div()
         .flex()
         .flex_col()
         .gap(px(16.0))
         .child(header)
         .child(div().w_full().h(px(1.0)).bg(palette.border_subtle))
-        .child(channel_section)
-        .child(update_card)
+        .child(channel_section);
+    if app.can_update_both() {
+        section = section.child(render_update_both_card(palette, cx));
+    }
+    section
+        .child(desktop_card)
+        .child(cli_card)
         .child(paths_block)
+}
+
+fn render_update_both_card(palette: &ThemePalette, cx: &mut Context<LauncherApp>) -> Div {
+    let e_both = cx.entity().clone();
+    div()
+        .p(px(14.0))
+        .bg(palette.surface_inset)
+        .border_1()
+        .border_color(palette.status_warning)
+        .rounded(px(4.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child("Masaüstü ve CLI için güncelleme hazır"),
+                )
+                .child(muted_text(
+                    "Önce dev-launcher-cli güncellenir, ardından masaüstü uygulaması güncellenip yeniden başlatılır.",
+                    12.0,
+                    palette,
+                )),
+        )
+        .child(action_button(
+            "btn-self-update-both",
+            "İkisini Güncelle",
+            ButtonKind::Solid,
+            palette,
+            move |_, cx| {
+                e_both.update(cx, |this, cx| this.start_update_both(cx));
+            },
+        ))
 }
 
 fn render_about_header(
@@ -902,16 +953,15 @@ fn render_about_header(
 }
 
 fn render_update_channel_section(
-    active: SelfUpdateChannelPreference,
-    state: &SelfUpdateUiState,
+    selection: (SelfUpdateChannelPreference, bool),
     palette: &ThemePalette,
     cx: &mut Context<LauncherApp>,
 ) -> Div {
+    let (active, locked) = selection;
     let options = [
         (SelfUpdateChannelPreference::Release, "Kararlı (Release)"),
         (SelfUpdateChannelPreference::Main, "Geliştirme (main)"),
     ];
-    let locked = state.is_updating();
     let mut strip = div()
         .flex()
         .border_1()
@@ -1007,8 +1057,37 @@ fn render_self_update_card(
     cx: &mut Context<LauncherApp>,
 ) -> Div {
     let state = app.self_update_state();
+    let any_applying = app.is_any_self_update_applying();
+    let title_row = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child("Masaüstü Uygulaması"),
+                )
+                .child(muted_text(
+                    format_build_version(BUILD_VERSION, BUILD_SHA),
+                    12.0,
+                    palette,
+                )),
+        )
+        .child(status_badge(
+            state.badge_label(),
+            state.badge_color(palette),
+            palette,
+        ));
     let body = render_self_update_message(state, app.self_update_stage(), palette);
-    let actions = render_self_update_actions(state, palette, cx);
+    let actions = render_self_update_actions((state, any_applying), palette, cx);
     div()
         .p(px(14.0))
         .bg(palette.surface_inset)
@@ -1018,6 +1097,7 @@ fn render_self_update_card(
         .flex()
         .flex_col()
         .gap(px(12.0))
+        .child(title_row)
         .child(body)
         .child(actions)
 }
@@ -1086,10 +1166,11 @@ fn colored_text(text: String, color: gpui_kit::Hsla) -> Div {
 }
 
 fn render_self_update_actions(
-    state: &SelfUpdateUiState,
+    state_and_busy: (&SelfUpdateUiState, bool),
     palette: &ThemePalette,
     cx: &mut Context<LauncherApp>,
 ) -> Div {
+    let (state, any_applying) = state_and_busy;
     let e_check = cx.entity().clone();
     let check_btn = if state.can_check() {
         action_button(
@@ -1106,20 +1187,274 @@ fn render_self_update_actions(
     };
     let mut row = div().flex().flex_wrap().gap(px(8.0));
     if matches!(state, SelfUpdateUiState::Available(_)) {
-        let e_apply = cx.entity().clone();
-        row = row.child(action_button(
-            "btn-self-update-apply",
-            state.update_button_label(),
-            ButtonKind::Solid,
-            palette,
-            move |_, cx| {
-                e_apply.update(cx, |this, cx| this.start_self_update(cx));
-            },
-        ));
+        if any_applying {
+            row = row.child(disabled_action_button(
+                state.update_button_label(),
+                ButtonKind::Inset,
+                palette,
+            ));
+        } else {
+            let e_apply = cx.entity().clone();
+            row = row.child(action_button(
+                "btn-self-update-apply",
+                state.update_button_label(),
+                ButtonKind::Solid,
+                palette,
+                move |_, cx| {
+                    e_apply.update(cx, |this, cx| this.start_self_update(cx));
+                },
+            ));
+        }
     }
     row = row.child(check_btn);
     if state.is_updating() {
         row = append_updating_actions(row, (state, palette), cx);
+    }
+    row
+}
+
+fn render_cli_self_update_card(
+    app: &LauncherApp,
+    palette: &ThemePalette,
+    cx: &mut Context<LauncherApp>,
+) -> Div {
+    let any_applying = app.is_any_self_update_applying();
+    let state = app.cli_self_update_state();
+    let target = app.cli_self_update_target();
+    let installed_build = app.cli_installed_build();
+
+    let mut meta_col = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
+                .child("Komut Satırı Aracı (dev-launcher-cli)"),
+        )
+        .child(muted_text(
+            format_cli_build_version(installed_build),
+            12.0,
+            palette,
+        ));
+
+    if let Some(info) = target {
+        let label = if info.already_installed {
+            "Konum"
+        } else {
+            "Hedef konum"
+        };
+        meta_col = meta_col.child(muted_text(
+            format!("{label}: {}", info.target_path.display()),
+            11.0,
+            palette,
+        ));
+        if !info.in_path {
+            meta_col = meta_col.child(colored_text(
+                "Bu dizin PATH içinde görünmüyor; terminalden erişmek için PATH'e ekleyin."
+                    .to_owned(),
+                palette.status_warning,
+            ));
+        }
+    }
+
+    let title_row = div()
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(px(12.0))
+        .child(meta_col)
+        .child(status_badge(
+            state.badge_label(),
+            state.badge_color(palette),
+            palette,
+        ));
+
+    let body = render_cli_self_update_message(
+        state,
+        (
+            installed_build.and_then(|build| build.commit_sha.as_deref()),
+            app.cli_self_update_stage(),
+        ),
+        palette,
+    );
+    let actions = render_cli_self_update_actions((state, any_applying), palette, cx);
+
+    div()
+        .p(px(14.0))
+        .bg(palette.surface_inset)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .rounded(px(4.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(title_row)
+        .child(body)
+        .child(actions)
+}
+
+fn render_cli_self_update_message(
+    state: &CliSelfUpdateUiState,
+    detail: (Option<&str>, Option<&str>),
+    palette: &ThemePalette,
+) -> Div {
+    let (current_sha, stage) = detail;
+    let base = div().flex().flex_col().gap(px(6.0));
+    match state {
+        CliSelfUpdateUiState::Idle => base.child(muted_text(
+            "Henüz CLI durum kontrolü yapılmadı.",
+            12.0,
+            palette,
+        )),
+        CliSelfUpdateUiState::Checking => base.child(indeterminate_bar(palette)).child(muted_text(
+            "dev-launcher-cli durumu kontrol ediliyor…",
+            12.0,
+            palette,
+        )),
+        CliSelfUpdateUiState::NotInstalled(ch) => {
+            render_cli_candidate_message(base, (ch, None, true), palette)
+        }
+        CliSelfUpdateUiState::UpToDate(ch) => base.child(colored_text(
+            format!(
+                "En güncel dev-launcher-cli sürümü kurulu ({}).",
+                format_up_to_date_source(*ch)
+            ),
+            palette.status_success,
+        )),
+        CliSelfUpdateUiState::Available(ch) => {
+            render_cli_candidate_message(base, (ch, current_sha, false), palette)
+        }
+        CliSelfUpdateUiState::Installing(_) => {
+            base.child(indeterminate_bar(palette)).child(muted_text(
+                stage.unwrap_or("dev-launcher-cli kuruluyor…"),
+                12.0,
+                palette,
+            ))
+        }
+        CliSelfUpdateUiState::Updating(_) => {
+            base.child(indeterminate_bar(palette)).child(muted_text(
+                stage.unwrap_or("dev-launcher-cli güncelleniyor…"),
+                12.0,
+                palette,
+            ))
+        }
+        CliSelfUpdateUiState::Error(msg) => {
+            base.child(colored_text(msg.clone(), palette.status_error))
+        }
+    }
+}
+
+fn render_cli_candidate_message(
+    base: Div,
+    spec: (&launcher_self_update::UpdateChannel, Option<&str>, bool),
+    palette: &ThemePalette,
+) -> Div {
+    let (channel, current_sha, missing) = spec;
+    let heading = if missing {
+        match channel {
+            launcher_self_update::UpdateChannel::Release(info) => {
+                format!("Kuruluma hazır: {}", info.tag)
+            }
+            launcher_self_update::UpdateChannel::SourceBuild { remote_sha, .. } => {
+                format!("Kuruluma hazır: {}", crate::state::short_sha(remote_sha))
+            }
+        }
+    } else {
+        format_candidate_summary_with_current(channel, current_sha)
+    };
+    let source_detail = match channel {
+        launcher_self_update::UpdateChannel::Release(_) => {
+            format!("Kaynak: {}", format_update_source(channel))
+        }
+        launcher_self_update::UpdateChannel::SourceBuild { .. } => format!(
+            "Kaynak: {} (main)  ·  cargo build --release -p launcher-cli ile derlenir",
+            format_update_source(channel)
+        ),
+    };
+    base.child(
+        div()
+            .text_size(px(13.0))
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .text_color(palette.text_primary)
+            .child(heading),
+    )
+    .child(muted_text(source_detail, 12.0, palette))
+}
+
+fn render_cli_self_update_actions(
+    state_and_busy: (&CliSelfUpdateUiState, bool),
+    palette: &ThemePalette,
+    cx: &mut Context<LauncherApp>,
+) -> Div {
+    let (state, any_applying) = state_and_busy;
+    let e_check = cx.entity().clone();
+    let check_btn = if state.can_check() {
+        action_button(
+            "btn-cli-update-check",
+            state.check_button_label(),
+            ButtonKind::Inset,
+            palette,
+            move |_, cx| {
+                e_check.update(cx, |this, cx| this.check_cli_self_update(cx));
+            },
+        )
+    } else {
+        disabled_action_button(state.check_button_label(), ButtonKind::Inset, palette)
+    };
+    let mut row = div().flex().flex_wrap().gap(px(8.0));
+    if state.action_channel().is_some() {
+        if any_applying {
+            row = row.child(disabled_action_button(
+                state.primary_button_label(),
+                ButtonKind::Inset,
+                palette,
+            ));
+        } else {
+            let e_apply = cx.entity().clone();
+            row = row.child(action_button(
+                "btn-cli-update-apply",
+                state.primary_button_label(),
+                ButtonKind::Solid,
+                palette,
+                move |_, cx| {
+                    e_apply.update(cx, |this, cx| this.start_cli_self_update(cx));
+                },
+            ));
+        }
+    }
+    row = row.child(check_btn);
+    if state.is_applying() {
+        let e_log = cx.entity().clone();
+        let e_cancel = cx.entity().clone();
+        row = row
+            .child(disabled_action_button(
+                state.primary_button_label(),
+                ButtonKind::Inset,
+                palette,
+            ))
+            .child(action_button(
+                "btn-cli-update-log",
+                "Logu Gör",
+                ButtonKind::Inset,
+                palette,
+                move |_, cx| {
+                    e_log.update(cx, |this, cx| {
+                        this.open_log_for_tool(CLI_SELF_UPDATE_TOOL_ID, cx)
+                    });
+                },
+            ))
+            .child(action_button(
+                "btn-cli-update-cancel",
+                "İptal",
+                ButtonKind::DangerOutline,
+                palette,
+                move |_, cx| {
+                    e_cancel.update(cx, |this, cx| this.cancel_cli_self_update(cx));
+                },
+            ));
     }
     row
 }

@@ -22,11 +22,15 @@ use launcher_catalog::{
 use launcher_installer::{
     InstallError, Installer, LauncherWorkspace, SystemCommandRunner, SystemPrerequisiteChecker,
 };
-use launcher_platform::{LauncherPaths, PrerequisiteStatus, missing_prerequisites};
+use launcher_platform::{
+    CliInstallTarget, LauncherPaths, PrerequisiteStatus, missing_prerequisites,
+    resolve_cli_install_target,
+};
 use launcher_self_update::{
-    ApplyRequest, BuildInfo, SelfUpdateConfig, SelfUpdateError, SelfUpdateOutcome,
-    SelfUpdateStatus, SelfUpdater, SelfUpdaterDeps, SystemBinaryReplacer, SystemProcessRestarter,
-    UpdateChannel, UpdateCheckStrategy, UreqHttpClient,
+    ApplyRequest, BuildInfo, CLI_BINARY_BASENAME, PathInstallRequest, SelfUpdateConfig,
+    SelfUpdateError, SelfUpdateOutcome, SelfUpdateStatus, SelfUpdater, SelfUpdaterDeps,
+    SystemBinaryInstaller, SystemBinaryReplacer, SystemProcessRestarter, UpToDateChannel,
+    UpdateChannel, UpdateCheckStrategy, UpdateComponent, UreqHttpClient, probe_cli_build_info,
 };
 
 use crate::editor::ToolEditorState;
@@ -35,10 +39,10 @@ use crate::guide::{
     filtered_guide_entries,
 };
 use crate::state::{
-    ActiveScreen, BUILD_SHA, BUILD_VERSION, LogEntry, LogLevel, SELF_UPDATE_TOOL_ID,
-    SelfUpdateUiState, SettingsSection, ToolBadgeKind, ToolFilter, ToolRuntime, classify_log_line,
-    compute_counts, initial_runtimes, is_log_tool_active, matches_search,
-    matching_settings_sections, short_sha,
+    ActiveScreen, BUILD_SHA, BUILD_VERSION, CLI_SELF_UPDATE_TOOL_ID, CliSelfUpdateUiState,
+    LogEntry, LogLevel, SELF_UPDATE_TOOL_ID, SelfUpdateUiState, SettingsSection, ToolBadgeKind,
+    ToolFilter, ToolRuntime, classify_log_line, compute_counts, initial_runtimes,
+    is_log_tool_active, matches_search, matching_settings_sections, short_sha,
 };
 use crate::theme::{
     AccentPreset, ThemePalette, apply_to_gpui_theme, format_hex_color, parse_hex_color,
@@ -94,6 +98,11 @@ pub struct LauncherApp {
     last_check_label: String,
     self_update: SelfUpdateUiState,
     self_update_stage: Option<String>,
+    cli_self_update: CliSelfUpdateUiState,
+    cli_self_update_target: Option<CliInstallTarget>,
+    cli_installed_build: Option<BuildInfo>,
+    cli_self_update_stage: Option<String>,
+    pending_desktop_after_cli: bool,
     cancel_flags: BTreeMap<String, Arc<AtomicBool>>,
     search_input: Entity<InputState>,
     settings_search_input: Entity<InputState>,
@@ -221,6 +230,11 @@ impl LauncherApp {
             last_check_label: "–".to_owned(),
             self_update: SelfUpdateUiState::Idle,
             self_update_stage: None,
+            cli_self_update: CliSelfUpdateUiState::Idle,
+            cli_self_update_target: None,
+            cli_installed_build: None,
+            cli_self_update_stage: None,
+            pending_desktop_after_cli: false,
             cancel_flags: BTreeMap::new(),
             search_input,
             settings_search_input,
@@ -246,6 +260,7 @@ impl LauncherApp {
 
         app.check_all_tools(cx);
         app.check_self_update(cx);
+        app.check_cli_self_update(cx);
         app.restart_periodic_check(cx);
         app
     }
@@ -290,12 +305,38 @@ impl LauncherApp {
         self.self_update_stage.as_deref()
     }
 
+    pub fn cli_self_update_state(&self) -> &CliSelfUpdateUiState {
+        &self.cli_self_update
+    }
+
+    pub fn cli_self_update_target(&self) -> Option<&CliInstallTarget> {
+        self.cli_self_update_target.as_ref()
+    }
+
+    pub fn cli_installed_build(&self) -> Option<&BuildInfo> {
+        self.cli_installed_build.as_ref()
+    }
+
+    pub fn cli_self_update_stage(&self) -> Option<&str> {
+        self.cli_self_update_stage.as_deref()
+    }
+
+    pub fn is_any_self_update_applying(&self) -> bool {
+        self.self_update.is_updating() || self.cli_self_update.is_applying()
+    }
+
+    pub fn can_update_both(&self) -> bool {
+        !self.is_any_self_update_applying()
+            && self.self_update.available_channel().is_some()
+            && self.cli_self_update.has_update_available()
+    }
+
     pub fn set_self_update_channel(
         &mut self,
         channel: SelfUpdateChannelPreference,
         cx: &mut Context<Self>,
     ) {
-        if self.self_update.is_updating()
+        if self.is_any_self_update_applying()
             || self.workspace.settings().self_update_channel() == channel
         {
             return;
@@ -304,11 +345,13 @@ impl LauncherApp {
             .settings_mut()
             .set_self_update_channel(channel);
         self.persist_settings();
-        if self.self_update.is_busy() {
-            cx.notify();
-        } else {
+        if !self.self_update.is_busy() {
             self.check_self_update(cx);
         }
+        if !self.cli_self_update.is_busy() {
+            self.check_cli_self_update(cx);
+        }
+        cx.notify();
     }
 
     pub fn check_self_update(&mut self, cx: &mut Context<Self>) {
@@ -337,10 +380,11 @@ impl LauncherApp {
 
     fn apply_self_update_check_result(&mut self, status: SelfUpdateStatus) {
         self.self_update = match status {
-            SelfUpdateStatus::UpToDate { channel, .. } => SelfUpdateUiState::UpToDate(channel),
-            SelfUpdateStatus::UpdateAvailable { channel, .. } => {
+            SelfUpdateStatus::NotInstalled { channel }
+            | SelfUpdateStatus::UpdateAvailable { channel, .. } => {
                 SelfUpdateUiState::Available(channel)
             }
+            SelfUpdateStatus::UpToDate { channel, .. } => SelfUpdateUiState::UpToDate(channel),
             SelfUpdateStatus::CheckFailed { reason } => {
                 self.push_log(SELF_UPDATE_TOOL_ID, LogLevel::Warn, &reason);
                 SelfUpdateUiState::Error(reason)
@@ -353,6 +397,9 @@ impl LauncherApp {
     }
 
     pub fn start_self_update(&mut self, cx: &mut Context<Self>) {
+        if self.is_any_self_update_applying() {
+            return;
+        }
         let Some(channel) = self.self_update.available_channel().cloned() else {
             return;
         };
@@ -478,6 +525,240 @@ impl LauncherApp {
         self.self_update = SelfUpdateUiState::Error(msg.clone());
         self.push_log(SELF_UPDATE_TOOL_ID, LogLevel::Error, &msg);
         false
+    }
+
+    pub fn check_cli_self_update(&mut self, cx: &mut Context<Self>) {
+        if self.cli_self_update.is_busy() {
+            return;
+        }
+        self.cli_self_update = CliSelfUpdateUiState::Checking;
+        cx.notify();
+
+        let paths = self.workspace.paths().clone();
+        let clean_target = self.workspace.settings().clean_target_after_build();
+        let channel = self.workspace.settings().self_update_channel();
+        let work =
+            cx.background_spawn(
+                async move { run_cli_self_update_check(&paths, clean_target, channel) },
+            );
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let snapshot = work.await;
+            weak.update(cx, |this, cx| {
+                this.apply_cli_self_update_check_result(snapshot);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_cli_self_update_check_result(&mut self, snapshot: CliCheckSnapshot) {
+        self.cli_self_update_target = Some(snapshot.target);
+        self.cli_installed_build = snapshot.installed_build;
+        self.cli_self_update = match snapshot.status {
+            SelfUpdateStatus::NotInstalled { channel } => {
+                CliSelfUpdateUiState::NotInstalled(channel)
+            }
+            SelfUpdateStatus::UpToDate { channel, .. } => CliSelfUpdateUiState::UpToDate(channel),
+            SelfUpdateStatus::UpdateAvailable { channel, .. } => {
+                CliSelfUpdateUiState::Available(channel)
+            }
+            SelfUpdateStatus::CheckFailed { reason } => {
+                self.push_log(CLI_SELF_UPDATE_TOOL_ID, LogLevel::Warn, &reason);
+                CliSelfUpdateUiState::Error(reason)
+            }
+        };
+    }
+
+    pub fn cancel_cli_self_update(&mut self, cx: &mut Context<Self>) {
+        self.pending_desktop_after_cli = false;
+        self.cancel_tool(CLI_SELF_UPDATE_TOOL_ID, cx);
+    }
+
+    pub fn start_update_both(&mut self, cx: &mut Context<Self>) {
+        if !self.can_update_both() {
+            return;
+        }
+        self.pending_desktop_after_cli = true;
+        self.start_cli_self_update(cx);
+    }
+
+    pub fn start_cli_self_update(&mut self, cx: &mut Context<Self>) {
+        if self.is_any_self_update_applying() {
+            return;
+        }
+        let Some(channel) = self.cli_self_update.action_channel().cloned() else {
+            return;
+        };
+        let was_missing = matches!(self.cli_self_update, CliSelfUpdateUiState::NotInstalled(_));
+        let dest = self
+            .cli_self_update_target
+            .as_ref()
+            .map(|target| target.target_path.clone())
+            .unwrap_or_else(|| {
+                resolve_cli_install_target(self.workspace.paths(), CLI_BINARY_BASENAME).target_path
+            });
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_flags
+            .insert(CLI_SELF_UPDATE_TOOL_ID.to_owned(), Arc::clone(&cancel));
+        self.cli_self_update = if was_missing {
+            CliSelfUpdateUiState::Installing(channel.clone())
+        } else {
+            CliSelfUpdateUiState::Updating(channel.clone())
+        };
+        self.cli_self_update_stage = Some(if was_missing {
+            "CLI kurulumu başlatılıyor…".to_owned()
+        } else {
+            "CLI güncellemesi başlatılıyor…".to_owned()
+        });
+        self.selected_log_tool = Some(CLI_SELF_UPDATE_TOOL_ID.to_owned());
+        self.log_open = true;
+        cx.notify();
+
+        let (log_tx, log_rx) = mpsc::channel::<String>();
+        let paths = self.workspace.paths().clone();
+        let clean_target = self.workspace.settings().clean_target_after_build();
+        let build_snapshot = self.cli_installed_build.clone();
+        let ch_worker = channel.clone();
+        let work = cx.background_spawn(async move {
+            let req = CliSelfUpdateApplyJob {
+                paths: &paths,
+                clean_target,
+                current_build: build_snapshot,
+                channel: &ch_worker,
+                dest: &dest,
+                cancel: &cancel,
+                log_tx: &log_tx,
+            };
+            run_cli_self_update_apply(&req)
+        });
+        self.spawn_cli_self_update_log_poller(log_rx, cx);
+        self.spawn_cli_self_update_completion((work, channel, was_missing), cx);
+    }
+
+    fn spawn_cli_self_update_log_poller(
+        &self,
+        log_rx: mpsc::Receiver<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor().timer(LOG_POLL_INTERVAL).await;
+                let (batch, disconnected) = drain_log_receiver(&log_rx);
+                if !batch.is_empty() {
+                    weak.update(cx, |this, cx| {
+                        this.ingest_cli_self_update_logs(batch);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                if disconnected {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn ingest_cli_self_update_logs(&mut self, batch: Vec<String>) {
+        for line in batch {
+            let level = classify_log_line(&line);
+            if self.cli_self_update.is_applying() {
+                self.cli_self_update_stage = Some(line.clone());
+            }
+            self.push_log(CLI_SELF_UPDATE_TOOL_ID, level, &line);
+        }
+    }
+
+    fn spawn_cli_self_update_completion(
+        &self,
+        job: (
+            Task<Result<CliApplySnapshot, SelfUpdateError>>,
+            UpdateChannel,
+            bool,
+        ),
+        cx: &mut Context<Self>,
+    ) {
+        let (work, channel, was_missing) = job;
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let result = work.await;
+            weak.update(cx, |this, cx| {
+                this.finish_cli_self_update(
+                    CliFinishJob {
+                        result,
+                        channel,
+                        was_missing,
+                    },
+                    cx,
+                );
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_cli_self_update(&mut self, job: CliFinishJob, cx: &mut Context<Self>) {
+        self.cancel_flags.remove(CLI_SELF_UPDATE_TOOL_ID);
+        self.cli_self_update_stage = None;
+        let chain_desktop = self.pending_desktop_after_cli;
+        self.pending_desktop_after_cli = false;
+        match job.result {
+            Ok(snapshot) => {
+                self.record_cli_apply_success(snapshot, (job.was_missing, chain_desktop), cx)
+            }
+            Err(SelfUpdateError::Cancelled) => {
+                self.cli_self_update = if job.was_missing {
+                    CliSelfUpdateUiState::NotInstalled(job.channel)
+                } else {
+                    CliSelfUpdateUiState::Available(job.channel)
+                };
+                self.push_log(
+                    CLI_SELF_UPDATE_TOOL_ID,
+                    LogLevel::Warn,
+                    "dev-launcher-cli işlemi kullanıcı tarafından iptal edildi.",
+                );
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.cli_self_update = CliSelfUpdateUiState::Error(msg.clone());
+                self.push_log(CLI_SELF_UPDATE_TOOL_ID, LogLevel::Error, &msg);
+            }
+        }
+    }
+
+    fn record_cli_apply_success(
+        &mut self,
+        snapshot: CliApplySnapshot,
+        meta: (bool, bool),
+        cx: &mut Context<Self>,
+    ) {
+        let (was_missing, chain_desktop) = meta;
+        let applied_channel = match snapshot.outcome.applied_channel {
+            UpdateChannel::Release(_) => UpToDateChannel::Release,
+            UpdateChannel::SourceBuild { .. } => UpToDateChannel::SourceBuild,
+        };
+        self.cli_self_update_target = Some(snapshot.target);
+        self.cli_installed_build = snapshot.installed_build;
+        self.cli_self_update = CliSelfUpdateUiState::UpToDate(applied_channel);
+        let msg = if was_missing {
+            "dev-launcher-cli kuruldu."
+        } else {
+            "dev-launcher-cli güncellendi."
+        };
+        self.push_log(CLI_SELF_UPDATE_TOOL_ID, LogLevel::Success, msg);
+        if chain_desktop {
+            self.push_log(
+                SELF_UPDATE_TOOL_ID,
+                LogLevel::Info,
+                "CLI güncellendi; masaüstü uygulaması güncellemesi başlatılıyor…",
+            );
+            self.start_self_update(cx);
+        }
     }
 
     pub fn search_input(&self) -> &Entity<InputState> {
@@ -1742,6 +2023,7 @@ impl LauncherApp {
                     .update(cx, |this, cx| {
                         this.check_all_tools(cx);
                         this.check_self_update(cx);
+                        this.check_cli_self_update(cx);
                     })
                     .is_ok();
                 if !keep_going {
@@ -1899,7 +2181,7 @@ impl Render for LauncherApp {
             let selected_building = is_log_tool_active(
                 self.selected_log_tool.as_deref(),
                 &self.runtimes,
-                &self.self_update,
+                (&self.self_update, &self.cli_self_update),
             );
             body = body.child(render_log_drawer(
                 &self.logs,
@@ -2008,6 +2290,41 @@ struct SelfUpdateApplyJob<'a> {
     log_tx: &'a mpsc::Sender<String>,
 }
 
+struct CliCheckSnapshot {
+    target: CliInstallTarget,
+    installed_build: Option<BuildInfo>,
+    status: SelfUpdateStatus,
+}
+
+struct CliSelfUpdateApplyJob<'a> {
+    paths: &'a LauncherPaths,
+    clean_target: bool,
+    current_build: Option<BuildInfo>,
+    channel: &'a UpdateChannel,
+    dest: &'a Path,
+    cancel: &'a AtomicBool,
+    log_tx: &'a mpsc::Sender<String>,
+}
+
+struct CliApplySnapshot {
+    outcome: SelfUpdateOutcome,
+    target: CliInstallTarget,
+    installed_build: Option<BuildInfo>,
+}
+
+struct CliFinishJob {
+    result: Result<CliApplySnapshot, SelfUpdateError>,
+    channel: UpdateChannel,
+    was_missing: bool,
+}
+
+fn self_update_strategy(channel: SelfUpdateChannelPreference) -> UpdateCheckStrategy {
+    match channel {
+        SelfUpdateChannelPreference::Release => UpdateCheckStrategy::ReleaseWithSourceFallback,
+        SelfUpdateChannelPreference::Main => UpdateCheckStrategy::SourceBranchOnly,
+    }
+}
+
 fn run_self_update_check(
     paths: &LauncherPaths,
     clean_target: bool,
@@ -2022,13 +2339,9 @@ fn run_self_update_check(
             };
         }
     };
-    let strategy = match channel {
-        SelfUpdateChannelPreference::Release => UpdateCheckStrategy::ReleaseWithSourceFallback,
-        SelfUpdateChannelPreference::Main => UpdateCheckStrategy::SourceBranchOnly,
-    };
     let config = SelfUpdateConfig::default()
         .with_clean_target(clean_target)
-        .with_strategy(strategy);
+        .with_strategy(self_update_strategy(channel));
     let http = UreqHttpClient::new();
     let deps = SelfUpdaterDeps {
         paths,
@@ -2040,6 +2353,39 @@ fn run_self_update_check(
         restarter: &SystemProcessRestarter,
     };
     SelfUpdater::new(build, config, deps).check_for_update()
+}
+
+fn run_cli_self_update_check(
+    paths: &LauncherPaths,
+    clean_target: bool,
+    channel: SelfUpdateChannelPreference,
+) -> CliCheckSnapshot {
+    let target = resolve_cli_install_target(paths, CLI_BINARY_BASENAME);
+    let installed_build = target
+        .already_installed
+        .then(|| probe_cli_build_info(&target.target_path))
+        .flatten();
+    let config = SelfUpdateConfig::default()
+        .with_clean_target(clean_target)
+        .with_strategy(self_update_strategy(channel))
+        .with_component(UpdateComponent::Cli);
+    let http = UreqHttpClient::new();
+    let deps = SelfUpdaterDeps {
+        paths,
+        http: &http,
+        remote_lookup: &GitLsRemoteLookup,
+        runner: &SystemCommandRunner,
+        prereqs: &SystemPrerequisiteChecker,
+        replacer: &SystemBinaryReplacer,
+        restarter: &SystemProcessRestarter,
+    };
+    let status =
+        SelfUpdater::for_optional_build(installed_build.clone(), config, deps).check_for_update();
+    CliCheckSnapshot {
+        target,
+        installed_build,
+        status,
+    }
 }
 
 fn run_self_update_apply(
@@ -2063,6 +2409,47 @@ fn run_self_update_apply(
     };
     SelfUpdater::new(build, config, deps).apply_update(&req, &mut |line| {
         job.log_tx.send(line.to_owned()).ok();
+    })
+}
+
+fn run_cli_self_update_apply(
+    job: &CliSelfUpdateApplyJob<'_>,
+) -> Result<CliApplySnapshot, SelfUpdateError> {
+    let config = SelfUpdateConfig::default()
+        .with_clean_target(job.clean_target)
+        .with_component(UpdateComponent::Cli);
+    let http = UreqHttpClient::new();
+    let deps = SelfUpdaterDeps {
+        paths: job.paths,
+        http: &http,
+        remote_lookup: &GitLsRemoteLookup,
+        runner: &SystemCommandRunner,
+        prereqs: &SystemPrerequisiteChecker,
+        replacer: &SystemBinaryReplacer,
+        restarter: &SystemProcessRestarter,
+    };
+    let apply_req = ApplyRequest {
+        channel: job.channel,
+        cancel: job.cancel,
+    };
+    let install_req = PathInstallRequest {
+        apply: &apply_req,
+        dest: job.dest,
+        installer: &SystemBinaryInstaller,
+    };
+    let outcome = SelfUpdater::for_optional_build(job.current_build.clone(), config, deps)
+        .apply_to_path(&install_req, &mut |line| {
+            job.log_tx.send(line.to_owned()).ok();
+        })?;
+    let target = resolve_cli_install_target(job.paths, CLI_BINARY_BASENAME);
+    let installed_build = target
+        .already_installed
+        .then(|| probe_cli_build_info(&target.target_path))
+        .flatten();
+    Ok(CliApplySnapshot {
+        outcome,
+        target,
+        installed_build,
     })
 }
 

@@ -336,7 +336,7 @@ mod tests {
             run_json(&["dev-launcher-cli", "--json", "list"], &root, SHA_A, "");
         assert_eq!(code, ExitStatusCode::OK);
         assert_eq!(list_json["ok"], true);
-        assert_eq!(list_json["data"].as_array().expect("array").len(), 7);
+        assert_eq!(list_json["data"].as_array().expect("array").len(), 8);
 
         let (code, not_found, _) = run_json(
             &["dev-launcher-cli", "--json", "show", "missing-id"],
@@ -699,5 +699,43 @@ mod tests {
         assert_eq!(code, ExitStatusCode::OK);
         assert_eq!(update_json["data"]["status"], "external_skipped");
         assert_eq!(update_json["data"]["install_path"], local_str);
+    }
+
+    #[test]
+    fn version_flag_reports_package_version_and_embedded_sha() {
+        let dir = TempDir::new("version");
+        let root = &dir.0;
+        let runner = StubRunner;
+        let lookup = StubLookup(SHA_A);
+        let prereqs = StubPrereqs { missing: "" };
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut env = CliEnv {
+            base_dirs: Some(SystemBaseDirs {
+                home: root.join("home"),
+                config: root.join("config"),
+                data_local: root.join("data"),
+            }),
+            runner: &runner,
+            lookup: &lookup,
+            prereqs: &prereqs,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+
+        let code = run_cli(["dev-launcher-cli", "--version"], &mut env);
+        assert_eq!(code, ExitStatusCode::OK);
+        let output = String::from_utf8(stdout).expect("utf-8 version output");
+        assert!(
+            output.starts_with(&format!("dev-launcher-cli {}", env!("CARGO_PKG_VERSION"))),
+            "unexpected version output: {output}"
+        );
+        if let Some(sha) = option_env!("DEV_LAUNCHER_BUILD_SHA") {
+            assert!(
+                output.contains(sha),
+                "expected embedded SHA {sha} in output: {output}"
+            );
+        }
+        assert!(stderr.is_empty());
     }
 }

@@ -702,7 +702,7 @@ mod tests {
         )
         .expect("tolerant mode should recover");
         assert!(tolerant.user_catalog_error().is_some());
-        assert_eq!(tolerant.catalog().tools().len(), 7);
+        assert_eq!(tolerant.catalog().tools().len(), 8);
     }
 
     #[test]

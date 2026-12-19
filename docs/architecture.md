@@ -8,7 +8,7 @@
 
 **`dev-launcher`, varsayılan araç kataloğuyla birlikte kullanıcının erişebildiği herhangi bir Git deposunu (GitHub, Bitbucket, GitLab, self-hosted; `public` veya `private`) üç işletim sisteminde tek yerden kurup güncelleyen bir masaüstü uygulamasıdır.**
 
-- **Kapsam içi:** Gömülü 7 araç (`kb` (`knowledge-bank`), `notion-page` (`notion-styles-page`), `clean-skillcraft`, `law-of-demeter`, `coding-principles`, `clean-software-concerns`, `dsh-bridge`), tüm araçların Ayarlar'dan düzenlenmesi (ad, açıklama, repo URL, branch, kurulum türü/parametreleri, özel monogram veya yerel görsel simge) ve kullanıcının eklediği özel depolar / `custom_command` projeleri.
+- **Kapsam içi:** Gömülü 8 araç (`kb` (`knowledge-bank`), `notion-page` (`notion-styles-page`), `clean-skillcraft`, `law-of-demeter`, `coding-principles`, `clean-software-concerns`, `dsh-bridge`, `check-it`), tüm araçların Ayarlar'dan düzenlenmesi (ad, açıklama, repo URL, branch, kurulum türü/parametreleri, özel monogram veya yerel görsel simge) ve kullanıcının eklediği özel depolar / `custom_command` projeleri.
 
 - **Kapsam dışı:** Uygulama içi token/parola kasası (sistem `git` kimlik bilgileri kullanılır) ve sistem tepsisi (`tray`) yaşam döngüsü.
 
@@ -61,9 +61,9 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü)     launcher-cli (dev-launcher-cli
 
 - **`crates/launcher-app`:** Tek UI katmanıdır; pencereyi çizer, filtreleri (*Tümü / Yüklü / Eksik / Güncelleme Var*), tek tık kur/güncelle aksiyonlarını, araç bazlı `auto_update` anahtarlarını, canlı logu ve Ayarlar ekranını (Araçlar ve Katalog düzenleyici + özel simge/görsel seçici dahil) sunar. Uzun süren I/O ve derleme işlerini `cx.background_spawn` ile arka planda çalıştırır.
 
-- **`crates/launcher-cli` (`dev-launcher-cli`):** Ajanlar ve terminal kullanıcıları için `gpui-kit` bağımlılığı olmayan ayrı CLI crate'idir. `LauncherWorkspace` üzerinde `list/show/status/doctor/install/update/uninstall`, `tool add/edit/reset/remove` ve `config get/set` komutlarını etkileşimsiz çalıştırır; `--json` modunda `stdout`'a yalnızca `schema_version = 1` zarflı JSON, canlı logları `stderr`'e yazar ve deterministik çıkış kodları (`0`–`4`) döndürür.
+- **`crates/launcher-cli` (`dev-launcher-cli`):** Ajanlar ve terminal kullanıcıları için `gpui-kit` bağımlılığı olmayan ayrı CLI crate'idir. `build.rs` ile gömülen `DEV_LAUNCHER_BUILD_SHA` bilgisini `--version` çıktısında raporlar; `LauncherWorkspace` üzerinde `list/show/status/doctor/install/update/uninstall`, `tool add/edit/reset/remove` ve `config get/set` komutlarını etkileşimsiz çalıştırır; `--json` modunda `stdout`'a yalnızca `schema_version = 1` zarflı JSON, canlı logları `stderr`'e yazar ve deterministik çıkış kodları (`0`–`4`) döndürür.
 
-- **`crates/launcher-self-update`:** `dev-launcher` uygulamasının `gpui-kit` bağımlılığı olmayan hibrit öz-güncelleme crate'idir. Önce GitHub Releases (`vX.Y.Z` + `SHA256SUMS.txt` doğrulama + güvenli `.tar.gz`/`.zip` açma) akışını dener; depo özel (*private*) olduğu için erişilemiyorsa veya release yoksa `git ls-remote` + `cargo build --release --locked -p launcher-app` yedeğine düşer ve `self-replace` ile ikili değişimini güvenli biçimde yürütür.
+- **`crates/launcher-self-update`:** `dev-launcher` masaüstü uygulamasının (`UpdateComponent::DesktopApp`) ve eşlikçi `dev-launcher-cli` aracının (`UpdateComponent::Cli`) `gpui-kit` bağımlılığı olmayan ortak hibrit güncelleme crate'idir. Önce GitHub Releases (`vX.Y.Z` + `SHA256SUMS.txt` doğrulama + güvenli `.tar.gz`/`.zip` açma) akışını dener; depo özel (*private*) olduğu için erişilemiyorsa, release yoksa veya `main` kanalı seçildiyse `git ls-remote` + `cargo build --release --locked -p launcher-app` / `-p launcher-cli` yedeğine düşer. Masaüstü ikili değişimi `self-replace` + yeniden başlatma ile; CLI kurulumu/güncellemesi ise `launcher-platform::resolve_cli_install_target` ile belirlenen yolda atomik ikili değişimiyle (`SystemBinaryInstaller`) yürütülür.
 
 Çekirdek üç crate `gpui-kit`'e bağımlı olmadığı için birim ve entegrasyon testleriyle hızlıca doğrulanır ve paralel worktree'lerde çakışmadan geliştirilir.
 

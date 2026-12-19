@@ -15,10 +15,12 @@ use launcher_installer::{
 use launcher_platform::LauncherPaths;
 use launcher_self_update::{
     ApplyRequest, BINARY_BASENAME, BinaryReplacer, BuildInfo, CHECKSUMS_ASSET_NAME,
-    DownloadRequest, ExtractSpec, HttpClient, HttpError, HttpResponse, PlatformTarget,
-    ProcessRestarter, ReleaseFallbackReason, SelfUpdateConfig, SelfUpdateError, SelfUpdateStatus,
-    SelfUpdater, SelfUpdaterDeps, UpToDateChannel, UpdateChannel, UpdateCheckStrategy,
-    compute_file_sha256, extract_binary, parse_sha256_sums, verify_file_sha256,
+    CLI_BINARY_BASENAME, DownloadRequest, ExtractSpec, HttpClient, HttpError, HttpResponse,
+    PathInstallRequest, PlatformTarget, ProcessRestarter, ReleaseFallbackReason, SelfUpdateConfig,
+    SelfUpdateError, SelfUpdateStatus, SelfUpdater, SelfUpdaterDeps, SystemBinaryInstaller,
+    UpToDateChannel, UpdateChannel, UpdateCheckStrategy, UpdateComponent, commit_shas_match,
+    compute_file_sha256, extract_binary, parse_cli_version_output, parse_sha256_sums,
+    verify_file_sha256,
 };
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -263,9 +265,24 @@ impl Harness {
         self
     }
 
-    fn updater(&self, version: &str, sha: Option<&str>) -> SelfUpdater<'_> {
-        let build = BuildInfo::from_compile_env(version, sha, false).unwrap();
-        SelfUpdater::new(
+    fn with_component(mut self, component: UpdateComponent) -> Self {
+        self.config = self.config.with_component(component);
+        self
+    }
+
+    fn with_cli_source_runner(mut self, fail_clean: bool) -> Self {
+        let bin = self
+            .paths
+            .tool_source_dir("dev-launcher")
+            .join("target")
+            .join("release")
+            .join(CLI_BINARY_BASENAME);
+        self.runner = FakeRunner::new(fail_clean, Some(bin));
+        self
+    }
+
+    fn updater_optional(&self, build: Option<BuildInfo>) -> SelfUpdater<'_> {
+        SelfUpdater::for_optional_build(
             build,
             self.config.clone(),
             SelfUpdaterDeps {
@@ -278,6 +295,11 @@ impl Harness {
                 restarter: &self.restarter,
             },
         )
+    }
+
+    fn updater(&self, version: &str, sha: Option<&str>) -> SelfUpdater<'_> {
+        let build = BuildInfo::from_compile_env(version, sha, false).unwrap();
+        self.updater_optional(Some(build))
     }
 
     fn exe_path(&self) -> PathBuf {
@@ -689,5 +711,206 @@ fn apply_source_update_tolerates_clean_failure_and_honors_cancel() {
             .recorded()
             .iter()
             .any(|c| c.contains("cargo build --release --locked"))
+    );
+}
+
+#[test]
+fn parses_cli_version_outputs_and_matches_commit_shas() {
+    let full = parse_cli_version_output(&format!("dev-launcher-cli 0.2.1 ({SHA_A})\n")).unwrap();
+    assert_eq!(full.version.to_string(), "0.2.1");
+    assert_eq!(full.commit_sha.as_deref(), Some(SHA_A));
+
+    let short = parse_cli_version_output("dev-launcher-cli 0.2.1 (aaaaaaa)").unwrap();
+    assert_eq!(short.commit_sha.as_deref(), Some("aaaaaaa"));
+    assert!(commit_shas_match(short.commit_sha.as_deref(), SHA_A));
+    assert!(!commit_shas_match(short.commit_sha.as_deref(), SHA_B));
+    assert!(!commit_shas_match(None, SHA_A));
+
+    let version_only = parse_cli_version_output("dev-launcher-cli 0.1.0").unwrap();
+    assert_eq!(version_only.version.to_string(), "0.1.0");
+    assert_eq!(version_only.commit_sha, None);
+
+    assert!(parse_cli_version_output("").is_none());
+    assert!(parse_cli_version_output("dev-launcher-cli not-a-version").is_none());
+}
+
+#[test]
+fn cli_not_installed_reports_release_and_source_install_channels() {
+    let target = PlatformTarget::MacOsAarch64;
+    let asset = UpdateComponent::Cli.asset_name(target);
+    let body = format!(
+        r#"{{
+            "tag_name": "v0.2.0",
+            "assets": [
+                {{"name": "{asset}", "browser_download_url": "https://example.test/{asset}"}},
+                {{"name": "{CHECKSUMS_ASSET_NAME}", "browser_download_url": "https://example.test/{CHECKSUMS_ASSET_NAME}"}}
+            ]
+        }}"#
+    );
+    let api_url = SelfUpdateConfig::default().latest_release_api_url();
+    let http = FakeHttp::new().with_text(&api_url, Ok(json_response(body)));
+    let h = Harness::new(target, http, FakeRemote::ok(SHA_B)).with_component(UpdateComponent::Cli);
+    let status = h.updater_optional(None).check_for_update();
+    assert!(matches!(
+        status,
+        SelfUpdateStatus::NotInstalled {
+            channel: UpdateChannel::Release(ref info)
+        } if info.asset_name == asset
+    ));
+
+    let mut h_main = Harness::new(target, FakeHttp::new(), FakeRemote::ok(SHA_B))
+        .with_component(UpdateComponent::Cli);
+    h_main.config = h_main
+        .config
+        .with_strategy(UpdateCheckStrategy::SourceBranchOnly);
+    let main_status = h_main.updater_optional(None).check_for_update();
+    assert!(matches!(
+        main_status,
+        SelfUpdateStatus::NotInstalled {
+            channel: UpdateChannel::SourceBuild {
+                ref remote_sha,
+                fallback_reason: ReleaseFallbackReason::ExplicitSourceBranch,
+            }
+        } if remote_sha == SHA_B
+    ));
+}
+
+#[test]
+fn cli_installed_reports_update_available_and_up_to_date() {
+    let target = PlatformTarget::MacOsAarch64;
+    let asset = UpdateComponent::Cli.asset_name(target);
+    let body = format!(
+        r#"{{
+            "tag_name": "v0.2.0",
+            "assets": [
+                {{"name": "{asset}", "browser_download_url": "https://example.test/{asset}"}},
+                {{"name": "{CHECKSUMS_ASSET_NAME}", "browser_download_url": "https://example.test/{CHECKSUMS_ASSET_NAME}"}}
+            ]
+        }}"#
+    );
+    let api_url = SelfUpdateConfig::default().latest_release_api_url();
+    let http_outdated = FakeHttp::new().with_text(&api_url, Ok(json_response(body.clone())));
+    let h_outdated = Harness::new(target, http_outdated, FakeRemote::ok(SHA_B))
+        .with_component(UpdateComponent::Cli);
+    assert!(matches!(
+        h_outdated.updater("0.1.0", Some(SHA_A)).check_for_update(),
+        SelfUpdateStatus::UpdateAvailable {
+            channel: UpdateChannel::Release(ref info),
+            ..
+        } if info.asset_name == asset
+    ));
+
+    let http_current = FakeHttp::new().with_text(&api_url, Ok(json_response(body)));
+    let h_current = Harness::new(target, http_current, FakeRemote::ok(SHA_B))
+        .with_component(UpdateComponent::Cli);
+    assert!(matches!(
+        h_current.updater("0.2.0", Some(SHA_B)).check_for_update(),
+        SelfUpdateStatus::UpToDate {
+            channel: UpToDateChannel::Release,
+            ..
+        }
+    ));
+
+    let mut h_main = Harness::new(target, FakeHttp::new(), FakeRemote::ok(SHA_A))
+        .with_component(UpdateComponent::Cli);
+    h_main.config = h_main
+        .config
+        .with_strategy(UpdateCheckStrategy::SourceBranchOnly);
+    assert!(matches!(
+        h_main.updater("0.1.0", Some(SHA_A)).check_for_update(),
+        SelfUpdateStatus::UpToDate {
+            channel: UpToDateChannel::SourceBuild,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn apply_to_path_installs_and_replaces_cli_from_release_and_source() {
+    let target = PlatformTarget::MacOsAarch64;
+    let asset = UpdateComponent::Cli.asset_name(target);
+    let dir = TempDir::new().unwrap();
+    let tgz = dir.path().join(&asset);
+    create_tar_gz(&tgz, CLI_BINARY_BASENAME, b"cli-release-v0.2.0");
+    let sum = compute_file_sha256(&tgz).unwrap();
+    let sums = format!("{sum}  {asset}\n");
+    let api_url = SelfUpdateConfig::default().latest_release_api_url();
+    let body = format!(
+        r#"{{
+            "tag_name": "v0.2.0",
+            "assets": [
+                {{"name": "{asset}", "browser_download_url": "https://example.test/{asset}"}},
+                {{"name": "{CHECKSUMS_ASSET_NAME}", "browser_download_url": "https://example.test/{CHECKSUMS_ASSET_NAME}"}}
+            ]
+        }}"#
+    );
+    let http = FakeHttp::new()
+        .with_text(&api_url, Ok(json_response(body)))
+        .with_file(
+            &format!("https://example.test/{CHECKSUMS_ASSET_NAME}"),
+            sums.into_bytes(),
+        )
+        .with_file(
+            &format!("https://example.test/{asset}"),
+            fs::read(&tgz).unwrap(),
+        );
+    let h = Harness::new(target, http, FakeRemote::ok(SHA_B)).with_component(UpdateComponent::Cli);
+    let updater = h.updater_optional(None);
+    let SelfUpdateStatus::NotInstalled { channel } = updater.check_for_update() else {
+        panic!("expected not installed release channel")
+    };
+    let dest = dir.path().join("bin").join(CLI_BINARY_BASENAME);
+    let apply_rel = ApplyRequest {
+        channel: &channel,
+        cancel: &AtomicBool::new(false),
+    };
+    let outcome = updater
+        .apply_to_path(
+            &PathInstallRequest {
+                apply: &apply_rel,
+                dest: &dest,
+                installer: &SystemBinaryInstaller,
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(!outcome.restarted && outcome.cleanup_warning.is_none());
+    assert_eq!(fs::read(&dest).unwrap(), b"cli-release-v0.2.0");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_ne!(fs::metadata(&dest).unwrap().permissions().mode() & 0o111, 0);
+    }
+
+    let h_src = Harness::new(target, FakeHttp::new(), FakeRemote::ok(SHA_B))
+        .with_component(UpdateComponent::Cli)
+        .with_cli_source_runner(false);
+    let src_channel = UpdateChannel::SourceBuild {
+        remote_sha: SHA_B.to_owned(),
+        fallback_reason: ReleaseFallbackReason::ExplicitSourceBranch,
+    };
+    let apply_src = ApplyRequest {
+        channel: &src_channel,
+        cancel: &AtomicBool::new(false),
+    };
+    let src_outcome = h_src
+        .updater("0.1.0", Some(SHA_A))
+        .apply_to_path(
+            &PathInstallRequest {
+                apply: &apply_src,
+                dest: &dest,
+                installer: &SystemBinaryInstaller,
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(!src_outcome.restarted && src_outcome.cleanup_warning.is_none());
+    assert_eq!(fs::read(&dest).unwrap(), b"new-source-binary");
+    assert!(
+        h_src
+            .runner
+            .recorded()
+            .iter()
+            .any(|c| c.contains("cargo build --release --locked -p launcher-cli"))
     );
 }

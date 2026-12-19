@@ -945,7 +945,7 @@ mod tests {
     use crate::error::CatalogError;
 
     #[test]
-    fn bundled_catalog_parses_all_seven_tools_with_descriptions_and_monograms() {
+    fn bundled_catalog_parses_all_eight_tools_with_descriptions_and_monograms() {
         let catalog = Catalog::bundled().expect("bundled catalog should parse");
         let ids: Vec<&str> = catalog.tools().iter().map(|tool| tool.id()).collect();
 
@@ -959,6 +959,7 @@ mod tests {
                 "coding-principles",
                 "clean-software-concerns",
                 "dsh-bridge",
+                "check-it",
             ]
         );
 
@@ -970,6 +971,7 @@ mod tests {
             ("coding-principles", "CP"),
             ("clean-software-concerns", "SC"),
             ("dsh-bridge", "DB"),
+            ("check-it", "CI"),
         ];
         for (id, mono) in expected_monograms {
             let tool = catalog.find(id).expect("tool should exist");
@@ -988,6 +990,11 @@ mod tests {
         assert_eq!(lod.kind(), ToolKind::CargoBin);
         assert_eq!(lod.crate_path(), Some("crates/cli"));
         assert_eq!(lod.binary(), Some("law-of-demeter"));
+
+        let check_it = catalog.find("check-it").expect("check-it should exist");
+        assert_eq!(check_it.kind(), ToolKind::CargoBin);
+        assert_eq!(check_it.crate_path(), Some("crates/check-it-cli"));
+        assert_eq!(check_it.binary(), Some("check-it"));
         assert!(lod.clean_target());
         assert_eq!(
             lod.git_url(),

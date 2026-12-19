@@ -8,14 +8,17 @@ use semver::Version;
 use tempfile::TempDir;
 
 use crate::archive::{ExtractSpec, extract_binary};
-use crate::config::{BuildInfo, CHECKSUMS_ASSET_NAME, SelfUpdateConfig, UpdateCheckStrategy};
+use crate::config::{
+    BuildInfo, CHECKSUMS_ASSET_NAME, SelfUpdateConfig, UpdateCheckStrategy, UpdateComponent,
+    commit_shas_match,
+};
 use crate::error::SelfUpdateError;
 use crate::http::{DownloadRequest, HttpClient};
 use crate::release::{
     ReleaseAssetInfo, ReleaseCheckRequest, ReleaseCheckResult, ReleaseFallbackReason,
     check_github_release,
 };
-use crate::replace::{BinaryReplacer, ProcessRestarter};
+use crate::replace::{BinaryInstaller, BinaryReplacer, ProcessRestarter};
 use crate::source_build::{SourceBuildRequest, build_from_source, clean_source_target};
 use crate::verify::{parse_sha256_sums, verify_file_sha256};
 
@@ -36,6 +39,9 @@ pub enum UpToDateChannel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelfUpdateStatus {
+    NotInstalled {
+        channel: UpdateChannel,
+    },
     UpToDate {
         current_version: Version,
         commit_sha: Option<String>,
@@ -72,14 +78,31 @@ pub struct ApplyRequest<'a> {
     pub cancel: &'a AtomicBool,
 }
 
+pub struct PathInstallRequest<'a> {
+    pub apply: &'a ApplyRequest<'a>,
+    pub dest: &'a Path,
+    pub installer: &'a dyn BinaryInstaller,
+}
+
+type InstallBinaryFn<'a> =
+    dyn FnMut(&Path, &mut dyn FnMut(&str)) -> Result<(), SelfUpdateError> + 'a;
+
 pub struct SelfUpdater<'a> {
-    build: BuildInfo,
+    build: Option<BuildInfo>,
     config: SelfUpdateConfig,
     deps: SelfUpdaterDeps<'a>,
 }
 
 impl<'a> SelfUpdater<'a> {
     pub fn new(build: BuildInfo, config: SelfUpdateConfig, deps: SelfUpdaterDeps<'a>) -> Self {
+        Self::for_optional_build(Some(build), config, deps)
+    }
+
+    pub fn for_optional_build(
+        build: Option<BuildInfo>,
+        config: SelfUpdateConfig,
+        deps: SelfUpdaterDeps<'a>,
+    ) -> Self {
         Self {
             build,
             config,
@@ -88,7 +111,11 @@ impl<'a> SelfUpdater<'a> {
     }
 
     pub fn user_agent(&self) -> String {
-        format!("dev-launcher/{}", self.build.version)
+        if let Some(info) = &self.build {
+            format!("dev-launcher/{}", info.version)
+        } else {
+            format!("dev-launcher/{}", env!("CARGO_PKG_VERSION"))
+        }
     }
 
     pub fn check_for_update(&self) -> SelfUpdateStatus {
@@ -98,7 +125,7 @@ impl<'a> SelfUpdater<'a> {
         let ua = self.user_agent();
         let req = ReleaseCheckRequest {
             config: &self.config,
-            current_version: &self.build.version,
+            current_version: self.build.as_ref().map(|info| &info.version),
             user_agent: &ua,
         };
         match check_github_release(&req, self.deps.http) {
@@ -111,16 +138,24 @@ impl<'a> SelfUpdater<'a> {
     }
 
     fn up_to_date_status(&self, channel: UpToDateChannel) -> SelfUpdateStatus {
+        let Some(build) = &self.build else {
+            return SelfUpdateStatus::CheckFailed {
+                reason: "Kurulu sürüm bilgisi bulunamadı.".to_owned(),
+            };
+        };
         SelfUpdateStatus::UpToDate {
-            current_version: self.build.version.clone(),
-            commit_sha: self.build.commit_sha.clone(),
+            current_version: build.version.clone(),
+            commit_sha: build.commit_sha.clone(),
             channel,
         }
     }
 
     fn available_status(&self, channel: UpdateChannel) -> SelfUpdateStatus {
+        let Some(build) = &self.build else {
+            return SelfUpdateStatus::NotInstalled { channel };
+        };
         SelfUpdateStatus::UpdateAvailable {
-            current_version: self.build.version.clone(),
+            current_version: build.version.clone(),
             channel,
         }
     }
@@ -136,7 +171,9 @@ impl<'a> SelfUpdater<'a> {
             };
         };
         let remote_sha = raw_sha.to_ascii_lowercase();
-        if self.build.commit_sha.as_deref() == Some(remote_sha.as_str()) {
+        if let Some(build) = &self.build
+            && commit_shas_match(build.commit_sha.as_deref(), &remote_sha)
+        {
             return self.up_to_date_status(UpToDateChannel::SourceBuild);
         }
         self.available_status(UpdateChannel::SourceBuild {
@@ -152,15 +189,16 @@ impl<'a> SelfUpdater<'a> {
     ) -> Result<SelfUpdateOutcome, SelfUpdateError> {
         ensure_not_cancelled(request.cancel)?;
         let current_exe = self.deps.replacer.current_exe()?;
-        let cleanup_warning = match request.channel {
-            UpdateChannel::Release(asset) => {
-                self.apply_release_update((asset, request), on_log)?;
-                None
-            }
-            UpdateChannel::SourceBuild { .. } => {
-                self.apply_source_update(request.cancel, on_log)?
-            }
-        };
+        let cleanup_warning = self.apply_with_install(
+            request,
+            (
+                &mut |binary, log| {
+                    log("Uygulama ikilisi güncelleniyor…");
+                    self.deps.replacer.replace_current_exe(binary)
+                },
+                on_log,
+            ),
+        )?;
         on_log("Yeni sürüm başlatılıyor…");
         self.deps.restarter.spawn_restarted(&current_exe, &[])?;
         Ok(SelfUpdateOutcome {
@@ -170,20 +208,84 @@ impl<'a> SelfUpdater<'a> {
         })
     }
 
-    fn apply_release_update(
+    pub fn apply_to_path(
         &self,
-        job: (&ReleaseAssetInfo, &ApplyRequest<'_>),
+        request: &PathInstallRequest<'_>,
         on_log: &mut dyn FnMut(&str),
-    ) -> Result<(), SelfUpdateError> {
-        let (asset, req) = job;
+    ) -> Result<SelfUpdateOutcome, SelfUpdateError> {
+        ensure_not_cancelled(request.apply.cancel)?;
+        let name = self.config.component.display_name();
+        let cleanup_warning = self.apply_with_install(
+            request.apply,
+            (
+                &mut |binary, log| {
+                    log(&format!(
+                        "{name} ikilisi {} konumuna kuruluyor…",
+                        request.dest.display()
+                    ));
+                    request.installer.install_binary(binary, request.dest)
+                },
+                on_log,
+            ),
+        )?;
+        Ok(SelfUpdateOutcome {
+            applied_channel: request.apply.channel.clone(),
+            restarted: false,
+            cleanup_warning,
+        })
+    }
+
+    fn apply_with_install(
+        &self,
+        request: &ApplyRequest<'_>,
+        callbacks: (&mut InstallBinaryFn<'_>, &mut dyn FnMut(&str)),
+    ) -> Result<Option<String>, SelfUpdateError> {
+        match request.channel {
+            UpdateChannel::Release(asset) => self.apply_release_install(asset, request, callbacks),
+            UpdateChannel::SourceBuild { .. } => {
+                self.apply_source_install(request.cancel, callbacks)
+            }
+        }
+    }
+
+    fn apply_release_install(
+        &self,
+        asset: &ReleaseAssetInfo,
+        request: &ApplyRequest<'_>,
+        callbacks: (&mut InstallBinaryFn<'_>, &mut dyn FnMut(&str)),
+    ) -> Result<Option<String>, SelfUpdateError> {
+        let (install_fn, on_log) = callbacks;
         let staging = TempDir::new().map_err(|source| SelfUpdateError::Io {
             path: std::env::temp_dir(),
             source,
         })?;
-        let binary = self.fetch_release_binary((asset, staging.path(), req), on_log)?;
-        ensure_not_cancelled(req.cancel)?;
-        on_log("Uygulama ikilisi güncelleniyor…");
-        self.deps.replacer.replace_current_exe(&binary)
+        let binary = self.fetch_release_binary((asset, staging.path(), request), on_log)?;
+        ensure_not_cancelled(request.cancel)?;
+        install_fn(&binary, on_log)?;
+        Ok(None)
+    }
+
+    fn apply_source_install(
+        &self,
+        cancel: &AtomicBool,
+        callbacks: (&mut InstallBinaryFn<'_>, &mut dyn FnMut(&str)),
+    ) -> Result<Option<String>, SelfUpdateError> {
+        let (install_fn, on_log) = callbacks;
+        let req = SourceBuildRequest {
+            paths: self.deps.paths,
+            config: &self.config,
+            runner: self.deps.runner,
+            prereqs: self.deps.prereqs,
+            cancel,
+        };
+        let built = build_from_source(&req, on_log)?;
+        ensure_not_cancelled(cancel)?;
+        install_fn(&built, on_log)?;
+        let warning = clean_source_target(&req, on_log);
+        if let Some(ref msg) = warning {
+            on_log(msg);
+        }
+        Ok(warning)
     }
 
     fn fetch_release_binary(
@@ -199,7 +301,7 @@ impl<'a> SelfUpdater<'a> {
         self.download_asset((&asset.asset_url, &archive_path), on_log)?;
         verify_and_extract(
             (&checksums_path, &archive_path),
-            (asset, staging_dir),
+            (asset, staging_dir, self.config.component),
             on_log,
         )
     }
@@ -227,47 +329,20 @@ impl<'a> SelfUpdater<'a> {
             .map(|_| ())
             .map_err(|err| SelfUpdateError::Http(err.to_string()))
     }
-
-    fn apply_source_update(
-        &self,
-        cancel: &AtomicBool,
-        on_log: &mut dyn FnMut(&str),
-    ) -> Result<Option<String>, SelfUpdateError> {
-        let req = SourceBuildRequest {
-            paths: self.deps.paths,
-            config: &self.config,
-            runner: self.deps.runner,
-            prereqs: self.deps.prereqs,
-            cancel,
-        };
-        let built = build_from_source(&req, on_log)?;
-        ensure_not_cancelled(cancel)?;
-        on_log("Uygulama ikilisi güncelleniyor…");
-        self.deps.replacer.replace_current_exe(&built)?;
-        let warning = clean_source_target(&req, on_log);
-        if let Some(ref msg) = warning {
-            on_log(msg);
-        }
-        Ok(warning)
-    }
 }
 
 fn verify_and_extract(
     files: (&Path, &Path),
-    target: (&ReleaseAssetInfo, &Path),
+    target: (&ReleaseAssetInfo, &Path, UpdateComponent),
     on_log: &mut dyn FnMut(&str),
 ) -> Result<PathBuf, SelfUpdateError> {
     let (checksums_path, archive_path) = files;
-    let (asset, staging_dir) = target;
+    let (asset, staging_dir, component) = target;
     on_log("SHA-256 özeti doğrulanıyor…");
     let expected = read_expected_checksum(checksums_path, &asset.asset_name)?;
     verify_file_sha256(archive_path, &asset.asset_name, &expected)?;
     let is_zip = asset.asset_name.ends_with(".zip");
-    let binary_name = if is_zip {
-        "launcher-app.exe"
-    } else {
-        "launcher-app"
-    };
+    let binary_name = component.binary_filename_for_zip(is_zip);
     on_log("Arşiv açılıyor…");
     extract_binary(&ExtractSpec {
         archive_path,

@@ -19,7 +19,7 @@
 
 ## 1. Kullanıcı görevi ve kapsam
 
-- **Ana görev:** Kişisel 7 GitHub aracının (`kb`, `notion-page`, `clean-skillcraft`, `law-of-demeter`, `coding-principles`, `clean-software-concerns`, `dsh-bridge`) kurulum/güncelleme durumunu tek pencerede görmek, tek tıkla kurmak/güncellemek ve `auto_update` tercihlerini yönetmek.
+- **Ana görev:** Kişisel 8 GitHub aracının (`kb`, `notion-page`, `clean-skillcraft`, `law-of-demeter`, `coding-principles`, `clean-software-concerns`, `dsh-bridge`, `check-it`) kurulum/güncelleme durumunu tek pencerede görmek, tek tıkla kurmak/güncellemek ve `auto_update` tercihlerini yönetmek.
 - **Başarı ölçütü:** Her aracın durumu (`GÜNCEL`, `GÜNCELLEME VAR`, `DERLENİYOR`, `KURULU DEĞİL`, `ÖNKOŞUL EKSİK`, `HATA`), mevcut/uzak commit `SHA` bilgisi ve ilgili eylemi hover'a gerek kalmadan net görünür.
 - **Kapsam dışı:** Sistem tepsisi (`tray`), üçüncü parti araçlar ve GitHub Releases yönetimi.
 

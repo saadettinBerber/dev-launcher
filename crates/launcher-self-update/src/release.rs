@@ -1,7 +1,7 @@
 use semver::Version;
 use serde::Deserialize;
 
-use crate::config::{CHECKSUMS_ASSET_NAME, PlatformTarget, SelfUpdateConfig};
+use crate::config::{CHECKSUMS_ASSET_NAME, PlatformTarget, SelfUpdateConfig, UpdateComponent};
 use crate::http::{HttpClient, HttpResponse};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub enum ReleaseCheckResult {
 
 pub struct ReleaseCheckRequest<'a> {
     pub config: &'a SelfUpdateConfig,
-    pub current_version: &'a Version,
+    pub current_version: Option<&'a Version>,
     pub user_agent: &'a str,
 }
 
@@ -73,14 +73,21 @@ pub fn check_github_release(
             ));
         }
     };
-    classify_release_response(response, target, request.current_version)
+    let eval = ReleaseEval {
+        target,
+        component: request.config.component,
+        current_version: request.current_version,
+    };
+    classify_release_response(response, &eval)
 }
 
-fn classify_release_response(
-    response: HttpResponse,
+struct ReleaseEval<'a> {
     target: PlatformTarget,
-    current_version: &Version,
-) -> ReleaseCheckResult {
+    component: UpdateComponent,
+    current_version: Option<&'a Version>,
+}
+
+fn classify_release_response(response: HttpResponse, eval: &ReleaseEval<'_>) -> ReleaseCheckResult {
     if let Some(reason) = fallback_for_status(&response) {
         return ReleaseCheckResult::Fallback(reason);
     }
@@ -92,7 +99,7 @@ fn classify_release_response(
             ));
         }
     };
-    evaluate_release_dto(dto, target, current_version)
+    evaluate_release_dto(dto, eval)
 }
 
 fn fallback_for_status(response: &HttpResponse) -> Option<ReleaseFallbackReason> {
@@ -111,30 +118,28 @@ fn fallback_for_status(response: &HttpResponse) -> Option<ReleaseFallbackReason>
     }
 }
 
-fn evaluate_release_dto(
-    dto: GithubReleaseDto,
-    target: PlatformTarget,
-    current_version: &Version,
-) -> ReleaseCheckResult {
+fn evaluate_release_dto(dto: GithubReleaseDto, eval: &ReleaseEval<'_>) -> ReleaseCheckResult {
     let Some(latest_version) = parse_release_tag(&dto.tag_name) else {
         return ReleaseCheckResult::Fallback(ReleaseFallbackReason::InvalidReleaseMetadata(
             format!("Geçersiz sürüm etiketi: {}", dto.tag_name),
         ));
     };
-    if latest_version <= *current_version {
+    if let Some(cur) = eval.current_version
+        && latest_version <= *cur
+    {
         return ReleaseCheckResult::UpToDate {
             version: latest_version,
         };
     }
-    build_release_asset_info(dto, target, latest_version)
+    build_release_asset_info(dto, eval, latest_version)
 }
 
 fn build_release_asset_info(
     dto: GithubReleaseDto,
-    target: PlatformTarget,
+    eval: &ReleaseEval<'_>,
     version: Version,
 ) -> ReleaseCheckResult {
-    let expected = target.asset_name();
+    let expected = eval.component.asset_name(eval.target);
     let Some(asset_url) = find_asset_url(&dto.assets, &expected) else {
         return ReleaseCheckResult::Fallback(ReleaseFallbackReason::NoMatchingAsset(expected));
     };

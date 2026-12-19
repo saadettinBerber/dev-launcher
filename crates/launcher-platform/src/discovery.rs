@@ -1,8 +1,82 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use crate::paths::TargetOs;
-use crate::prereq::{default_search_dirs, find_executable_in_dirs};
+use crate::paths::{LauncherPaths, TargetOs};
+use crate::prereq::{default_search_dirs, env_path_dirs, find_executable_in_dirs};
+
+/// Resolved install or update target for a companion CLI binary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliInstallTarget {
+    pub target_path: PathBuf,
+    pub already_installed: bool,
+    pub in_path: bool,
+}
+
+/// Search environment passed to [`resolve_cli_install_target_in`].
+#[derive(Debug, Clone, Copy)]
+pub struct CliSearchEnv<'a> {
+    pub bin_dir: &'a Path,
+    pub path_dirs: &'a [PathBuf],
+    pub search_dirs: &'a [PathBuf],
+    pub os: TargetOs,
+}
+
+/// Resolves where `binary_name` is already installed or should be installed by default.
+pub fn resolve_cli_install_target(paths: &LauncherPaths, binary_name: &str) -> CliInstallTarget {
+    let path_dirs = env_path_dirs();
+    let search_dirs = default_search_dirs();
+    let env = CliSearchEnv {
+        bin_dir: paths.bin_dir(),
+        path_dirs: &path_dirs,
+        search_dirs: &search_dirs,
+        os: TargetOs::current(),
+    };
+    resolve_cli_install_target_in(&env, binary_name)
+}
+
+/// Pure resolver for tests and cross-platform checks.
+pub fn resolve_cli_install_target_in(
+    env: &CliSearchEnv<'_>,
+    binary_name: &str,
+) -> CliInstallTarget {
+    if let Some(existing) = find_executable_in_dirs(binary_name, env.search_dirs, env.os) {
+        let in_path = dir_in_path(existing.parent(), env.path_dirs);
+        return CliInstallTarget {
+            target_path: existing,
+            already_installed: true,
+            in_path,
+        };
+    }
+
+    let filename = platform_binary_filename(binary_name, env.os);
+    CliInstallTarget {
+        target_path: env.bin_dir.join(filename),
+        already_installed: false,
+        in_path: dir_in_path(Some(env.bin_dir), env.path_dirs),
+    }
+}
+
+fn platform_binary_filename(binary_name: &str, os: TargetOs) -> String {
+    if os == TargetOs::Windows && Path::new(binary_name).extension().is_none() {
+        format!("{binary_name}.exe")
+    } else {
+        binary_name.to_owned()
+    }
+}
+
+fn dir_in_path(dir: Option<&Path>, path_dirs: &[PathBuf]) -> bool {
+    let Some(target) = dir else {
+        return false;
+    };
+    path_dirs.iter().any(|entry| paths_equal(target, entry))
+}
+
+fn paths_equal(left: &Path, right: &Path) -> bool {
+    if let (Ok(canon_left), Ok(canon_right)) = (fs::canonicalize(left), fs::canonicalize(right)) {
+        return canon_left == canon_right;
+    }
+    normalize_lexical(left) == normalize_lexical(right)
+}
 
 /// Inspects a knowledge-bank entry to detect an externally managed directory.
 ///
@@ -116,6 +190,7 @@ mod tests {
     use super::{
         find_binary_on_system, find_repo_in_scan_dirs, inspect_knowledge_link, is_path_inside,
     };
+    use crate::paths::TargetOs;
     use crate::test_support::TempDir;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -284,5 +359,90 @@ mod tests {
             None
         );
         assert_eq!(find_repo_in_scan_dirs(&scan_dirs, &["unknown"]), None);
+    }
+
+    #[test]
+    fn resolve_cli_install_target_defaults_to_bin_dir_when_missing() {
+        let root = TempDir::new("cli-target-missing");
+        let bin_dir = root.0.join("cargo-bin");
+        let other_dir = root.0.join("other-bin");
+        fs::create_dir_all(&bin_dir).expect("create bin_dir");
+        fs::create_dir_all(&other_dir).expect("create other_dir");
+
+        let in_path_env = super::CliSearchEnv {
+            bin_dir: &bin_dir,
+            path_dirs: std::slice::from_ref(&bin_dir),
+            search_dirs: std::slice::from_ref(&bin_dir),
+            os: TargetOs::MacOs,
+        };
+        let in_path = super::resolve_cli_install_target_in(&in_path_env, "dev-launcher-cli");
+        assert_eq!(in_path.target_path, bin_dir.join("dev-launcher-cli"));
+        assert!(!in_path.already_installed);
+        assert!(in_path.in_path);
+
+        let not_in_path_env = super::CliSearchEnv {
+            bin_dir: &bin_dir,
+            path_dirs: std::slice::from_ref(&other_dir),
+            search_dirs: std::slice::from_ref(&bin_dir),
+            os: TargetOs::Linux,
+        };
+        let not_in_path =
+            super::resolve_cli_install_target_in(&not_in_path_env, "dev-launcher-cli");
+        assert_eq!(not_in_path.target_path, bin_dir.join("dev-launcher-cli"));
+        assert!(!not_in_path.already_installed);
+        assert!(!not_in_path.in_path);
+    }
+
+    #[test]
+    fn resolve_cli_install_target_preserves_existing_installation_path() {
+        let root = TempDir::new("cli-target-existing");
+        let bin_dir = root.0.join("cargo-bin");
+        let local_bin = root.0.join("local-bin");
+        fs::create_dir_all(&bin_dir).expect("create bin_dir");
+        fs::create_dir_all(&local_bin).expect("create local_bin");
+
+        let local_cli = local_bin.join("dev-launcher-cli");
+        fs::write(&local_cli, b"stub").expect("write local_cli");
+        let ext_search = [local_bin.clone(), bin_dir.clone()];
+        let ext_env = super::CliSearchEnv {
+            bin_dir: &bin_dir,
+            path_dirs: std::slice::from_ref(&local_bin),
+            search_dirs: &ext_search,
+            os: TargetOs::MacOs,
+        };
+        let found_external = super::resolve_cli_install_target_in(&ext_env, "dev-launcher-cli");
+        assert_eq!(found_external.target_path, local_cli);
+        assert!(found_external.already_installed);
+        assert!(found_external.in_path);
+
+        let bin_cli = bin_dir.join("dev-launcher-cli");
+        fs::write(&bin_cli, b"stub").expect("write bin_cli");
+        let bin_search = [bin_dir.clone(), local_bin];
+        let bin_env = super::CliSearchEnv {
+            bin_dir: &bin_dir,
+            path_dirs: std::slice::from_ref(&bin_dir),
+            search_dirs: &bin_search,
+            os: TargetOs::Linux,
+        };
+        let found_bin = super::resolve_cli_install_target_in(&bin_env, "dev-launcher-cli");
+        assert_eq!(found_bin.target_path, bin_cli);
+        assert!(found_bin.already_installed);
+        assert!(found_bin.in_path);
+    }
+
+    #[test]
+    fn resolve_cli_install_target_appends_exe_on_windows_when_missing() {
+        let root = TempDir::new("cli-target-win");
+        let bin_dir = root.0.join("cargo-bin");
+        let env = super::CliSearchEnv {
+            bin_dir: &bin_dir,
+            path_dirs: &[],
+            search_dirs: std::slice::from_ref(&bin_dir),
+            os: TargetOs::Windows,
+        };
+        let resolved = super::resolve_cli_install_target_in(&env, "dev-launcher-cli");
+        assert_eq!(resolved.target_path, bin_dir.join("dev-launcher-cli.exe"));
+        assert!(!resolved.already_installed);
+        assert!(!resolved.in_path);
     }
 }

@@ -9,8 +9,9 @@ pub mod prereq;
 pub(crate) mod test_support;
 
 pub use discovery::{
-    find_binary_on_system, find_repo_in_scan_dirs, inspect_knowledge_link, is_path_inside,
-    resolve_symlink_target,
+    CliInstallTarget, CliSearchEnv, find_binary_on_system, find_repo_in_scan_dirs,
+    inspect_knowledge_link, is_path_inside, resolve_cli_install_target,
+    resolve_cli_install_target_in, resolve_symlink_target,
 };
 pub use error::PlatformError;
 pub use fs_link::{ensure_dir, remove_directory_link, sync_directory_link};

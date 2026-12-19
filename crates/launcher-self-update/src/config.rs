@@ -1,3 +1,6 @@
+use std::path::Path;
+use std::process::{Command, Stdio};
+
 use semver::Version;
 
 use crate::error::SelfUpdateError;
@@ -6,8 +9,62 @@ pub const DEFAULT_GITHUB_REPO: &str = "saadettinBerber/dev-launcher";
 pub const DEFAULT_GIT_URL: &str = "https://github.com/saadettinBerber/dev-launcher.git";
 pub const DEFAULT_BRANCH: &str = "main";
 pub const BINARY_BASENAME: &str = "launcher-app";
+pub const CLI_BINARY_BASENAME: &str = "dev-launcher-cli";
+pub const CLI_CRATE_NAME: &str = "launcher-cli";
 pub const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS.txt";
 pub const SELF_TOOL_ID: &str = "dev-launcher";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpdateComponent {
+    #[default]
+    DesktopApp,
+    Cli,
+}
+
+impl UpdateComponent {
+    pub fn cargo_package(self) -> &'static str {
+        match self {
+            Self::DesktopApp => BINARY_BASENAME,
+            Self::Cli => CLI_CRATE_NAME,
+        }
+    }
+
+    pub fn binary_basename(self) -> &'static str {
+        match self {
+            Self::DesktopApp => BINARY_BASENAME,
+            Self::Cli => CLI_BINARY_BASENAME,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::DesktopApp => SELF_TOOL_ID,
+            Self::Cli => CLI_BINARY_BASENAME,
+        }
+    }
+
+    pub fn asset_name(self, target: PlatformTarget) -> String {
+        let ext = if target.is_zip() { "zip" } else { "tar.gz" };
+        format!(
+            "{}-{}.{ext}",
+            self.binary_basename(),
+            target.target_triple()
+        )
+    }
+
+    pub fn binary_filename(self, target: PlatformTarget) -> &'static str {
+        self.binary_filename_for_zip(target.is_zip())
+    }
+
+    pub fn binary_filename_for_zip(self, is_zip: bool) -> &'static str {
+        match (self, is_zip) {
+            (Self::DesktopApp, true) => "launcher-app.exe",
+            (Self::DesktopApp, false) => BINARY_BASENAME,
+            (Self::Cli, true) => "dev-launcher-cli.exe",
+            (Self::Cli, false) => CLI_BINARY_BASENAME,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildInfo {
@@ -41,6 +98,56 @@ pub fn normalize_commit_sha(raw: &str) -> Option<String> {
     let valid_len = (7..=40).contains(&trimmed.len());
     let all_hex = trimmed.bytes().all(|byte| byte.is_ascii_hexdigit());
     (valid_len && all_hex).then(|| trimmed.to_ascii_lowercase())
+}
+
+pub fn commit_shas_match(local: Option<&str>, remote: &str) -> bool {
+    let Some(local_norm) = local.and_then(normalize_commit_sha) else {
+        return false;
+    };
+    let Some(remote_norm) = normalize_commit_sha(remote) else {
+        return false;
+    };
+    if local_norm == remote_norm {
+        return true;
+    }
+    let (shorter, longer) = if local_norm.len() <= remote_norm.len() {
+        (&local_norm, &remote_norm)
+    } else {
+        (&remote_norm, &local_norm)
+    };
+    shorter.len() >= 7 && longer.starts_with(shorter.as_str())
+}
+
+pub fn parse_cli_version_output(raw: &str) -> Option<BuildInfo> {
+    let line = raw.lines().find(|entry| !entry.trim().is_empty())?.trim();
+    let mut parts = line.split_whitespace();
+    let _bin_name = parts.next()?;
+    let version_token = parts.next()?;
+    let version_str = version_token.strip_prefix('v').unwrap_or(version_token);
+    let version = Version::parse(version_str).ok()?;
+    let commit_sha = parts
+        .next()
+        .map(|token| token.trim_matches(|ch: char| matches!(ch, '(' | ')' | ',')))
+        .and_then(normalize_commit_sha);
+    Some(BuildInfo {
+        version,
+        commit_sha,
+        is_debug_build: false,
+    })
+}
+
+pub fn probe_cli_build_info(binary_path: &Path) -> Option<BuildInfo> {
+    let output = Command::new(binary_path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Some(info) = parse_cli_version_output(&stdout) {
+        return Some(info);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    parse_cli_version_output(&stderr)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,16 +186,11 @@ impl PlatformTarget {
     }
 
     pub fn asset_name(self) -> String {
-        let ext = if self.is_zip() { "zip" } else { "tar.gz" };
-        format!("{BINARY_BASENAME}-{}.{ext}", self.target_triple())
+        UpdateComponent::DesktopApp.asset_name(self)
     }
 
     pub fn binary_filename(self) -> &'static str {
-        if self.is_zip() {
-            "launcher-app.exe"
-        } else {
-            BINARY_BASENAME
-        }
+        UpdateComponent::DesktopApp.binary_filename(self)
     }
 
     pub fn is_zip(self) -> bool {
@@ -111,6 +213,7 @@ pub struct SelfUpdateConfig {
     pub clean_target: bool,
     pub target: Option<PlatformTarget>,
     pub strategy: UpdateCheckStrategy,
+    pub component: UpdateComponent,
 }
 
 impl Default for SelfUpdateConfig {
@@ -122,6 +225,7 @@ impl Default for SelfUpdateConfig {
             clean_target: true,
             target: PlatformTarget::current(),
             strategy: UpdateCheckStrategy::default(),
+            component: UpdateComponent::default(),
         }
     }
 }
@@ -141,6 +245,11 @@ impl SelfUpdateConfig {
 
     pub fn with_strategy(mut self, strategy: UpdateCheckStrategy) -> Self {
         self.strategy = strategy;
+        self
+    }
+
+    pub fn with_component(mut self, component: UpdateComponent) -> Self {
+        self.component = component;
         self
     }
 }

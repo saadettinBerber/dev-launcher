@@ -7,7 +7,7 @@ use launcher_installer::{
 };
 use launcher_platform::LauncherPaths;
 
-use crate::config::{BINARY_BASENAME, PlatformTarget, SELF_TOOL_ID, SelfUpdateConfig};
+use crate::config::{PlatformTarget, SELF_TOOL_ID, SelfUpdateConfig, UpdateComponent};
 use crate::error::SelfUpdateError;
 
 pub struct SourceBuildRequest<'a> {
@@ -37,7 +37,7 @@ pub fn build_from_source(
     };
     sync_repository_guarded(&repo_spec, &mut sync_ctx).map_err(map_install_error)?;
     run_release_build(&source_dir, request, on_log)?;
-    locate_built_binary(&source_dir, request.config.target)
+    locate_built_binary(&source_dir, request.config.component, request.config.target)
 }
 
 fn verify_source_prerequisites(prereqs: &dyn PrerequisiteChecker) -> Result<(), SelfUpdateError> {
@@ -54,10 +54,13 @@ fn run_release_build(
     request: &SourceBuildRequest<'_>,
     on_log: &mut dyn FnMut(&str),
 ) -> Result<(), SelfUpdateError> {
-    on_log("dev-launcher release sürümü derleniyor…");
-    let spec = CommandSpec::new("cargo")
-        .args(["build", "--release", "--locked", "-p", BINARY_BASENAME])
-        .cwd(source_dir);
+    let comp = request.config.component;
+    on_log(&format!(
+        "{} release sürümü derleniyor…",
+        comp.display_name()
+    ));
+    let args = ["build", "--release", "--locked", "-p", comp.cargo_package()];
+    let spec = CommandSpec::new("cargo").args(args).cwd(source_dir);
     let mut ctx = RunContext {
         runner: request.runner,
         cancel: request.cancel,
@@ -71,9 +74,12 @@ fn run_release_build(
 
 fn locate_built_binary(
     source_dir: &Path,
+    component: UpdateComponent,
     target: Option<PlatformTarget>,
 ) -> Result<PathBuf, SelfUpdateError> {
-    let filename = target.map_or(BINARY_BASENAME, PlatformTarget::binary_filename);
+    let filename = target.map_or(component.binary_basename(), |t| {
+        component.binary_filename(t)
+    });
     let binary_path = source_dir.join("target").join("release").join(filename);
     if !binary_path.is_file() {
         return Err(SelfUpdateError::BinaryNotFound(
