@@ -28,7 +28,7 @@
 | Disk alanı yönetimi | Derleme sonrası `target/` temizliği (`cargo clean`) | Rust derleme çıktıları yüzlerce MB yer kaplar. Binary kurulduktan hemen sonra `target/` temizlenir; diskte yalnızca kaynak kod ve kurulan binary kalır. |
 | Dizin izolasyonu | OS-duyarlı varsayılan `sources/` dizini | Launcher kendi indirme/derleme dizinini yönetir ve Ayarlar'dan değiştirilebilir; kullanıcının geliştirme klasörlerindeki yarıda kalmış değişikliklere dokunmaz. |
 | Katalog ve tercihler | Repo içi `catalog.toml`, yerel `settings.json` ve `installed.json` | Araç tanımları tek kaynakta (`dev-launcher` içinde) yaşar; araç bazlı `auto_update` ve özel dizin tercihleri her bilgisayarda ayrı saklanır. |
-| Hafif bağımlılık yığını | `gpui-kit` arka plan executor'ı + senkron `ureq` (`rustls`) + sistem `git` (`GIT_TERMINAL_PROMPT=0`) | ArtCraft Launcher'da da görüldüğü üzere senkron `ureq`, `tokio` yükünü önler. Sistem `git` komutu ise `libgit2` C derleme bağımlılığından kaçınır ve kullanıcının mevcut Git ayarlarını kullanır. |
+| Hafif bağımlılık yığını | `gpui-kit` arka plan executor'ı + sistem `git` (`ls-remote`, `GIT_TERMINAL_PROMPT=0`) | Uzak commit `SHA` kontrolünü `git ls-remote` ile yapmak hem GitHub API'nin kimliksiz 60 istek/saat sınırından kaçınır hem de ekstra HTTP/TLS (`ureq`, `tokio`) ve `libgit2` bağımlılıklarını önler. |
 
 ### İşletim sistemine göre varsayılan dizinler
 
@@ -73,9 +73,9 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü, zamanlayıcı)
 
 2. **Durum yükleme:** `launcher-catalog`, `catalog.toml` tanımlarını, yerel `installed.json` (son kurulan commit `SHA`) kayıtlarını ve `settings.json` (araç bazlı `auto_update`, özel dizin) tercihlerini okur.
 
-3. **Uzak sürüm kontrolü:** Her aracın `repo` ve `branch` (`main`) bilgisi için GitHub'daki son commit `SHA` değeri `ureq` üzerinden sorgulanır.
+3. **Uzak sürüm kontrolü:** Her aracın `repo` ve `branch` (`main`) bilgisi için GitHub'daki son commit `SHA` değeri `git ls-remote` (`GIT_TERMINAL_PROMPT=0`) üzerinden sorgulanır.
 
-4. **Durum üretme:** Yerel kurulum ve uzak `SHA` karşılaştırılarak her araç için durum belirlenir: `NotInstalled`, `UpToDate`, `UpdateAvailable` veya `Failed`.
+4. **Durum üretme:** Yerel kurulum ve uzak `SHA` karşılaştırılarak her araç için durum belirlenir: `NotInstalled`, `UpToDate`, `UpdateAvailable` veya `CheckFailed`.
 
 5. **Kurulum/güncelleme adaptörü:** Araç `auto_update` kapsamındaysa veya kullanıcı başlattıysa ilgili adaptör çalışır:
 
@@ -100,8 +100,8 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü, zamanlayıcı)
 | Aşama | İş kimliği | Dal / worktree | Kapsam | Durum |
 |---|---|---|---|---|
 | 1 | `D1-saadettinBerber` | `main` (`feat/workspace-skeleton`) | 4 crate'lik workspace, `Cargo.lock` ve 7 araçlı `catalog.toml` | Tamamlandı (`6a95238`) |
-| 2 | `D2-saadettinBerber` | `feat/platform-paths` | `launcher-platform`: OS dizinleri, önkoşullar ve symlink yardımcıları (paralel) | Bekliyor |
-| 2 | `D3-saadettinBerber` | `feat/catalog-state` | `launcher-catalog`: manifest, `installed.json`, `settings.json` ve `SHA` karşılaştırma (paralel) | Bekliyor |
+| 2 | `D2-saadettinBerber` | `feat/platform-paths` | `launcher-platform`: OS dizinleri, önkoşullar ve symlink yardımcıları (paralel) | Tamamlandı |
+| 2 | `D3-saadettinBerber` | `feat/catalog-state` | `launcher-catalog`: manifest, `installed.json`, `settings.json` ve `SHA` karşılaştırma (paralel) | Tamamlandı |
 | 3 | `R1` | `main` | `launcher-platform` ve `launcher-catalog` birleşik refactor ve doğrulama | Bekliyor |
 | 4 | `D4-saadettinBerber` | `feat/installer-engine` | `launcher-installer`: adaptörler, canlı log, `target/` temizliği ve geçici git repo testleri | Bekliyor |
 | 5 | `D5-saadettinBerber` | `feat/gpui-desktop-app` | `launcher-app`: `gpui-kit` penceresi, filtreler, kur/güncelle, `auto_update`, Ayarlar ve ikon | Bekliyor |

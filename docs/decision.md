@@ -4,7 +4,7 @@
 
 **Geliştirme dili** Rust
 
-**19 Aralık 2026** · `D1-saadettinBerber` tamamlandı. D2 ve D3 paralel geliştirme için hazır.
+**19 Aralık 2026** · `D1-saadettinBerber`, `D2-saadettinBerber` ve `D3-saadettinBerber` tamamlandı. `R1` refactor sıradadır.
 
 ## Kaynaklar
 
@@ -46,8 +46,8 @@
 | İş | Kabul koşulu | Durum |
 |---|---|---|
 | `D1-saadettinBerber` — Workspace ve katalog iskeleti | `Cargo.toml` (Edition `2024`, `resolver = "3"`), 4 crate iskeleti ve 7 araçlı `catalog.toml` oluşturulur; 4 zorunlu kontrol yeşil geçer. | Tamamlandı |
-| `D2-saadettinBerber` — `launcher-platform` (OS dizinleri ve önkoşullar) | macOS/Linux/Windows varsayılan `sources/`, `config/`, `bin/` ve `knowledge-bank/` yolları çözülür; `git`/`cargo`/`node`/`dsh` önkoşul kontrolü ve symlink işlemleri birim testlerle doğrulanır. | Bekliyor |
-| `D3-saadettinBerber` — `launcher-catalog` (manifest, durum ve SHA kontrolü) | `catalog.toml`, `installed.json` ve `settings.json` (araç bazlı `auto_update`) okunur/yazılır; yerel ve uzak commit `SHA` karşılaştırması birim testlerle doğrulanır. | Bekliyor |
+| `D2-saadettinBerber` — `launcher-platform` (OS dizinleri ve önkoşullar) | macOS/Linux/Windows varsayılan `sources/`, `config/`, `bin/` ve `knowledge-bank/` yolları çözülür; `git`/`cargo`/`node`/`dsh` önkoşul kontrolü ve symlink işlemleri birim testlerle doğrulanır. | Tamamlandı |
+| `D3-saadettinBerber` — `launcher-catalog` (manifest, durum ve SHA kontrolü) | `catalog.toml`, `installed.json` ve `settings.json` (araç bazlı `auto_update`) okunur/yazılır; yerel ve uzak commit `SHA` karşılaştırması birim testlerle doğrulanır. | Tamamlandı |
 | `D4-saadettinBerber` — `launcher-installer` (kurulum, güncelleme ve temizlik) | `cargo_bin`, `knowledge_repo` ve `script_tool` adaptörleri çalışır; derleme sonrası `target/` otomatik temizlenir; geçici yerel git repolarıyla entegrasyon testleri geçer. | Bekliyor |
 | `D5-saadettinBerber` — `launcher-app` (`gpui-kit` arayüzü ve ikon) | Masaüstü penceresi (tray olmadan, uygulama ikonuyla) açılır; filtreler (*Tümü / Yüklü / Eksik / Güncelleme Var*), tek tık kur/güncelle, araç bazlı `auto_update`, canlı log ve Ayarlar çalışır. | Bekliyor |
 
