@@ -7,9 +7,14 @@ pub mod runner;
 pub mod workspace;
 
 pub use error::InstallError;
-pub use git::{GitErrorKind, classify_git_failure, sync_repository};
+pub use git::{
+    GitErrorKind, RepoSyncSpec, SyncContext, classify_git_failure, sync_repository,
+    sync_repository_guarded,
+};
 pub use installer::{InstallResult, Installer, PrerequisiteChecker, SystemPrerequisiteChecker};
-pub use runner::{CommandOutput, CommandRunner, CommandSpec, SystemCommandRunner};
+pub use runner::{
+    CommandOutput, CommandRunner, CommandSpec, RunContext, SystemCommandRunner, run_command_checked,
+};
 pub use workspace::{
     DeleteToolOutcome, LauncherWorkspace, LoadMode, ResetToolOutcome, SaveToolOutcome,
 };

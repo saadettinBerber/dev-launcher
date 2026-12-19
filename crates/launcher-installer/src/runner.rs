@@ -287,6 +287,20 @@ impl CommandRunner for SystemCommandRunner {
     }
 }
 
+pub struct RunContext<'a> {
+    pub runner: &'a dyn CommandRunner,
+    pub cancel: &'a AtomicBool,
+    pub tool_id: &'a str,
+    pub on_log: &'a mut dyn FnMut(&str),
+}
+
+pub fn run_command_checked(
+    spec: &CommandSpec,
+    ctx: &mut RunContext<'_>,
+) -> Result<CommandOutput, InstallError> {
+    run_checked_cancellable(ctx.runner, spec, ctx.cancel, ctx.tool_id, ctx.on_log)
+}
+
 pub(crate) fn run_checked_cancellable(
     runner: &dyn CommandRunner,
     spec: &CommandSpec,

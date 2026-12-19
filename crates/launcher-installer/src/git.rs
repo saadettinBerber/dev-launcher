@@ -160,6 +160,34 @@ pub fn sync_repository(
     )
 }
 
+pub struct RepoSyncSpec<'a> {
+    pub repo_url: &'a str,
+    pub branch: &'a str,
+    pub dest_dir: &'a Path,
+}
+
+pub struct SyncContext<'a> {
+    pub runner: &'a dyn CommandRunner,
+    pub cancel: &'a AtomicBool,
+    pub tool_id: &'a str,
+    pub on_log: &'a mut dyn FnMut(&str),
+}
+
+pub fn sync_repository_guarded(
+    spec: &RepoSyncSpec<'_>,
+    ctx: &mut SyncContext<'_>,
+) -> Result<String, InstallError> {
+    sync_repository_cancellable(
+        spec.repo_url,
+        spec.branch,
+        spec.dest_dir,
+        ctx.runner,
+        ctx.cancel,
+        ctx.tool_id,
+        ctx.on_log,
+    )
+}
+
 pub(crate) fn sync_repository_cancellable(
     repo_url: &str,
     branch: &str,

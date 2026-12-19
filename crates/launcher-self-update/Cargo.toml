@@ -1,0 +1,21 @@
+[package]
+name = "launcher-self-update"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+flate2.workspace = true
+launcher-catalog.workspace = true
+launcher-installer.workspace = true
+launcher-platform.workspace = true
+self-replace.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+zip.workspace = true

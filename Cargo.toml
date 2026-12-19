@@ -4,6 +4,7 @@ members = [
     "crates/launcher-platform",
     "crates/launcher-catalog",
     "crates/launcher-installer",
+    "crates/launcher-self-update",
     "crates/launcher-app",
     "crates/launcher-cli",
 ]
@@ -17,11 +18,20 @@ publish = false
 launcher-platform = { path = "crates/launcher-platform" }
 launcher-catalog = { path = "crates/launcher-catalog" }
 launcher-installer = { path = "crates/launcher-installer" }
+launcher-self-update = { path = "crates/launcher-self-update" }
 dirs = "6.0.0"
+flate2 = "1.1.11"
+semver = "1.0.28"
+self-replace = "1.5.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.10.9"
+tar = "0.4.46"
+tempfile = "3.27.0"
 toml = "0.8"
 thiserror = "2.0.21"
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "gzip"] }
+zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2"] }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 gpui-kit = { version = "=0.11.0", default-features = false, features = ["component", "assets"] }
 
