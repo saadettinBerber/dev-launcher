@@ -8,7 +8,7 @@ use semver::Version;
 use tempfile::TempDir;
 
 use crate::archive::{ExtractSpec, extract_binary};
-use crate::config::{BuildInfo, CHECKSUMS_ASSET_NAME, SelfUpdateConfig};
+use crate::config::{BuildInfo, CHECKSUMS_ASSET_NAME, SelfUpdateConfig, UpdateCheckStrategy};
 use crate::error::SelfUpdateError;
 use crate::http::{DownloadRequest, HttpClient};
 use crate::release::{
@@ -92,6 +92,9 @@ impl<'a> SelfUpdater<'a> {
     }
 
     pub fn check_for_update(&self) -> SelfUpdateStatus {
+        if self.config.strategy == UpdateCheckStrategy::SourceBranchOnly {
+            return self.check_source_fallback(ReleaseFallbackReason::ExplicitSourceBranch);
+        }
         let ua = self.user_agent();
         let req = ReleaseCheckRequest {
             config: &self.config,

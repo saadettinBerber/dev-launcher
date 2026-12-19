@@ -245,7 +245,7 @@ pub const GUIDE_ENTRIES: &[GuideEntry] = &[
         category: GuideCategory::General,
         tag: "GENEL",
         question: "dev-launcher kendini nasıl günceller? (Release ve kaynaktan derleme)",
-        answer: "Önce GitHub Releases üzerinde yeni sürüm ve SHA256SUMS.txt doğrulaması aranır. Release yoksa veya depo özel olduğu için erişilemiyorsa otomatik olarak git ls-remote ve kaynaktan derleme (cargo build --release) yoluna geçilir.",
+        answer: "Varsayılan Kararlı (Release) kanalında önce GitHub Releases üzerinde yeni sürüm ve SHA256SUMS.txt doğrulaması aranır; Release yoksa veya depo özel olduğu için erişilemiyorsa otomatik olarak git ls-remote ve kaynaktan derleme yoluna düşülür. Ayarlar → Hakkında → Güncelleme Kanalı üzerinden Geliştirme (main) seçildiğinde ise doğrudan main dalındaki yeni commit'ler izlenir ve kaynaktan (cargo build --release) derlenir.",
         chips: &[
             GuideChip {
                 text: "GitHub Release",

@@ -2,12 +2,12 @@ use gpui_kit::{
     Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, component::input::Input, div, px, rgb,
 };
-use launcher_catalog::ThemePreference;
+use launcher_catalog::{SelfUpdateChannelPreference, ThemePreference};
 
 use crate::app::LauncherApp;
 use crate::state::{
     BUILD_SHA, BUILD_VERSION, SELF_UPDATE_TOOL_ID, SelfUpdateUiState, SettingsSection,
-    effective_settings_section, format_build_version, format_candidate_summary,
+    effective_settings_section, format_build_version, format_candidate_summary_with_current,
     format_up_to_date_source, format_update_source, matching_settings_sections,
 };
 use crate::theme::{AccentPreset, ThemePalette};
@@ -842,7 +842,9 @@ fn render_about_section(
     cx: &mut Context<LauncherApp>,
 ) -> Div {
     let state = app.self_update_state();
-    let header = render_about_header(state, palette);
+    let channel_pref = app.settings().self_update_channel();
+    let header = render_about_header(state, channel_pref, palette);
+    let channel_section = render_update_channel_section(channel_pref, state, palette, cx);
     let update_card = render_self_update_card(app, palette, cx);
     let paths_block = render_about_paths(app, palette);
     div()
@@ -850,18 +852,33 @@ fn render_about_section(
         .flex_col()
         .gap(px(16.0))
         .child(header)
+        .child(div().w_full().h(px(1.0)).bg(palette.border_subtle))
+        .child(channel_section)
         .child(update_card)
         .child(paths_block)
 }
 
-fn render_about_header(state: &SelfUpdateUiState, palette: &ThemePalette) -> Div {
-    let mut title_col = div().flex().flex_col().gap(px(2.0)).child(
-        div()
-            .text_size(px(16.0))
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-            .text_color(palette.text_primary)
-            .child(format_build_version(BUILD_VERSION, BUILD_SHA)),
-    );
+fn render_about_header(
+    state: &SelfUpdateUiState,
+    channel_pref: SelfUpdateChannelPreference,
+    palette: &ThemePalette,
+) -> Div {
+    let subtitle = match channel_pref {
+        SelfUpdateChannelPreference::Release => "Kurulu sürüm  ·  Kararlı yayınlar izleniyor",
+        SelfUpdateChannelPreference::Main => "Kurulu sürüm  ·  main dalı izleniyor",
+    };
+    let mut title_col = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(16.0))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
+                .child(format_build_version(BUILD_VERSION, BUILD_SHA)),
+        )
+        .child(muted_text(subtitle, 12.0, palette));
     if cfg!(debug_assertions) {
         title_col = title_col.child(muted_text("Geliştirme derlemesi", 11.0, palette));
     }
@@ -882,6 +899,99 @@ fn render_about_header(state: &SelfUpdateUiState, palette: &ThemePalette) -> Div
             state.badge_color(palette),
             palette,
         ))
+}
+
+fn render_update_channel_section(
+    active: SelfUpdateChannelPreference,
+    state: &SelfUpdateUiState,
+    palette: &ThemePalette,
+    cx: &mut Context<LauncherApp>,
+) -> Div {
+    let options = [
+        (SelfUpdateChannelPreference::Release, "Kararlı (Release)"),
+        (SelfUpdateChannelPreference::Main, "Geliştirme (main)"),
+    ];
+    let locked = state.is_updating();
+    let mut strip = div()
+        .flex()
+        .border_1()
+        .border_color(palette.border_subtle)
+        .rounded(px(4.0))
+        .overflow_hidden()
+        .bg(palette.surface_inset);
+    if locked {
+        strip = strip.opacity(0.6);
+    }
+
+    for (idx, (pref, label)) in options.into_iter().enumerate() {
+        let selected = pref == active;
+        let mut item = div()
+            .id(gpui_kit::ElementId::Name(
+                format!("update-channel-{idx}").into(),
+            ))
+            .w(px(168.0))
+            .h(px(36.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(if selected {
+                palette.surface_hover
+            } else {
+                palette.surface_inset
+            })
+            .border_b_2()
+            .border_color(if selected {
+                palette.accent_fill
+            } else {
+                palette.surface_inset
+            })
+            .text_size(px(12.0))
+            .font_weight(if selected {
+                gpui_kit::FontWeight::SEMIBOLD
+            } else {
+                gpui_kit::FontWeight::NORMAL
+            })
+            .text_color(if selected {
+                palette.text_primary
+            } else {
+                palette.text_secondary
+            })
+            .child(label);
+        if !locked {
+            item = item
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_self_update_channel(pref, cx);
+                }));
+        }
+        strip = strip.child(if idx > 0 {
+            item.border_l_1().border_color(palette.border_subtle)
+        } else {
+            item
+        });
+    }
+
+    let helper = match active {
+        SelfUpdateChannelPreference::Release => {
+            "Yalnızca yeni vX.Y.Z GitHub Release yayınlarını bildirir; Release yoksa otomatik olarak main dalına düşer."
+        }
+        SelfUpdateChannelPreference::Main => {
+            "main dalındaki yeni commit'leri git ls-remote ile izler ve kaynaktan (cargo build --release) derler."
+        }
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(10.0))
+                .text_color(palette.text_secondary)
+                .child("GÜNCELLEME KANALI"),
+        )
+        .child(div().flex().child(strip))
+        .child(muted_text(helper, 12.0, palette))
 }
 
 fn muted_text(text: impl Into<String>, size: f32, palette: &ThemePalette) -> Div {
@@ -957,12 +1067,18 @@ fn render_available_message(
         .text_size(px(13.0))
         .font_weight(gpui_kit::FontWeight::MEDIUM)
         .text_color(palette.text_primary)
-        .child(format_candidate_summary(channel));
-    base.child(title).child(muted_text(
-        format!("Kaynak: {}", format_update_source(channel)),
-        12.0,
-        palette,
-    ))
+        .child(format_candidate_summary_with_current(channel, BUILD_SHA));
+    let source_detail = match channel {
+        launcher_self_update::UpdateChannel::Release(_) => {
+            format!("Kaynak: {}", format_update_source(channel))
+        }
+        launcher_self_update::UpdateChannel::SourceBuild { .. } => format!(
+            "Kaynak: {} (main)  ·  cargo build --release ile derlenir",
+            format_update_source(channel)
+        ),
+    };
+    base.child(title)
+        .child(muted_text(source_detail, 12.0, palette))
 }
 
 fn colored_text(text: String, color: gpui_kit::Hsla) -> Div {
@@ -988,7 +1104,7 @@ fn render_self_update_actions(
     } else {
         disabled_action_button(state.check_button_label(), ButtonKind::Inset, palette)
     };
-    let mut row = div().flex().flex_wrap().gap(px(8.0)).child(check_btn);
+    let mut row = div().flex().flex_wrap().gap(px(8.0));
     if matches!(state, SelfUpdateUiState::Available(_)) {
         let e_apply = cx.entity().clone();
         row = row.child(action_button(
@@ -1000,7 +1116,9 @@ fn render_self_update_actions(
                 e_apply.update(cx, |this, cx| this.start_self_update(cx));
             },
         ));
-    } else if state.is_updating() {
+    }
+    row = row.child(check_btn);
+    if state.is_updating() {
         row = append_updating_actions(row, (state, palette), cx);
     }
     row

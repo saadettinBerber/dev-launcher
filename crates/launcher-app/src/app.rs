@@ -15,8 +15,9 @@ use gpui_kit::{
 };
 use launcher_catalog::{
     Catalog, ExternalSource, ExternalVersionState, GitLocalCommitLookup, GitLsRemoteLookup,
-    LauncherSettings, ThemePreference, ToolIcon, ToolKind, ToolOrigin, ToolSpec, ToolStatus,
-    ViewMode, evaluate_tool_status_with_external_and_local, slugify_tool_id, validate_icon_source,
+    LauncherSettings, SelfUpdateChannelPreference, ThemePreference, ToolIcon, ToolKind, ToolOrigin,
+    ToolSpec, ToolStatus, ViewMode, evaluate_tool_status_with_external_and_local, slugify_tool_id,
+    validate_icon_source,
 };
 use launcher_installer::{
     InstallError, Installer, LauncherWorkspace, SystemCommandRunner, SystemPrerequisiteChecker,
@@ -25,7 +26,7 @@ use launcher_platform::{LauncherPaths, PrerequisiteStatus, missing_prerequisites
 use launcher_self_update::{
     ApplyRequest, BuildInfo, SelfUpdateConfig, SelfUpdateError, SelfUpdateOutcome,
     SelfUpdateStatus, SelfUpdater, SelfUpdaterDeps, SystemBinaryReplacer, SystemProcessRestarter,
-    UpdateChannel, UreqHttpClient,
+    UpdateChannel, UpdateCheckStrategy, UreqHttpClient,
 };
 
 use crate::editor::ToolEditorState;
@@ -289,6 +290,27 @@ impl LauncherApp {
         self.self_update_stage.as_deref()
     }
 
+    pub fn set_self_update_channel(
+        &mut self,
+        channel: SelfUpdateChannelPreference,
+        cx: &mut Context<Self>,
+    ) {
+        if self.self_update.is_updating()
+            || self.workspace.settings().self_update_channel() == channel
+        {
+            return;
+        }
+        self.workspace
+            .settings_mut()
+            .set_self_update_channel(channel);
+        self.persist_settings();
+        if self.self_update.is_busy() {
+            cx.notify();
+        } else {
+            self.check_self_update(cx);
+        }
+    }
+
     pub fn check_self_update(&mut self, cx: &mut Context<Self>) {
         if self.self_update.is_busy() {
             return;
@@ -298,7 +320,9 @@ impl LauncherApp {
 
         let paths = self.workspace.paths().clone();
         let clean_target = self.workspace.settings().clean_target_after_build();
-        let work = cx.background_spawn(async move { run_self_update_check(&paths, clean_target) });
+        let channel = self.workspace.settings().self_update_channel();
+        let work = cx
+            .background_spawn(async move { run_self_update_check(&paths, clean_target, channel) });
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let status = work.await;
@@ -1984,7 +2008,11 @@ struct SelfUpdateApplyJob<'a> {
     log_tx: &'a mpsc::Sender<String>,
 }
 
-fn run_self_update_check(paths: &LauncherPaths, clean_target: bool) -> SelfUpdateStatus {
+fn run_self_update_check(
+    paths: &LauncherPaths,
+    clean_target: bool,
+    channel: SelfUpdateChannelPreference,
+) -> SelfUpdateStatus {
     let build = match BuildInfo::from_compile_env(BUILD_VERSION, BUILD_SHA, cfg!(debug_assertions))
     {
         Ok(info) => info,
@@ -1994,7 +2022,13 @@ fn run_self_update_check(paths: &LauncherPaths, clean_target: bool) -> SelfUpdat
             };
         }
     };
-    let config = SelfUpdateConfig::default().with_clean_target(clean_target);
+    let strategy = match channel {
+        SelfUpdateChannelPreference::Release => UpdateCheckStrategy::ReleaseWithSourceFallback,
+        SelfUpdateChannelPreference::Main => UpdateCheckStrategy::SourceBranchOnly,
+    };
+    let config = SelfUpdateConfig::default()
+        .with_clean_target(clean_target)
+        .with_strategy(strategy);
     let http = UreqHttpClient::new();
     let deps = SelfUpdaterDeps {
         paths,

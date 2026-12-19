@@ -13,7 +13,8 @@ pub mod verify;
 pub use archive::{ExtractSpec, MAX_BINARY_BYTES, extract_binary};
 pub use config::{
     BINARY_BASENAME, BuildInfo, CHECKSUMS_ASSET_NAME, DEFAULT_BRANCH, DEFAULT_GIT_URL,
-    DEFAULT_GITHUB_REPO, PlatformTarget, SELF_TOOL_ID, SelfUpdateConfig, normalize_commit_sha,
+    DEFAULT_GITHUB_REPO, PlatformTarget, SELF_TOOL_ID, SelfUpdateConfig, UpdateCheckStrategy,
+    normalize_commit_sha,
 };
 pub use error::SelfUpdateError;
 pub use http::{DownloadRequest, HttpClient, HttpError, HttpResponse, UreqHttpClient};

@@ -17,7 +17,7 @@ pub use manifest::{
 };
 pub use state::{
     DEFAULT_ACCENT, DEFAULT_CHECK_INTERVAL_MINUTES, InstalledRecord, InstalledState,
-    LauncherSettings, ThemePreference, ViewMode,
+    LauncherSettings, SelfUpdateChannelPreference, ThemePreference, ViewMode,
 };
 pub use status::{
     ExternalInstallation, ExternalSource, ExternalVersionState, GitLocalCommitLookup,

@@ -11,6 +11,7 @@ pub enum ReleaseFallbackReason {
     UnsupportedPlatform,
     HttpUnavailable(String),
     InvalidReleaseMetadata(String),
+    ExplicitSourceBranch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

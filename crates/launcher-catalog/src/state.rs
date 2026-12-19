@@ -30,6 +30,14 @@ pub enum ViewMode {
     Table,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelfUpdateChannelPreference {
+    #[default]
+    Release,
+    Main,
+}
+
 fn default_accent() -> String {
     DEFAULT_ACCENT.to_owned()
 }
@@ -120,6 +128,8 @@ pub struct LauncherSettings {
     clean_target_after_build: bool,
     #[serde(default = "default_true")]
     auto_discovery: bool,
+    #[serde(default)]
+    self_update_channel: SelfUpdateChannelPreference,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     discovery_dirs: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -137,6 +147,7 @@ impl Default for LauncherSettings {
             check_interval_minutes: default_check_interval_minutes(),
             clean_target_after_build: default_true(),
             auto_discovery: default_true(),
+            self_update_channel: SelfUpdateChannelPreference::default(),
             discovery_dirs: Vec::new(),
             tool_local_paths: BTreeMap::new(),
         }
@@ -222,6 +233,14 @@ impl LauncherSettings {
 
     pub fn set_auto_discovery(&mut self, enabled: bool) {
         self.auto_discovery = enabled;
+    }
+
+    pub fn self_update_channel(&self) -> SelfUpdateChannelPreference {
+        self.self_update_channel
+    }
+
+    pub fn set_self_update_channel(&mut self, channel: SelfUpdateChannelPreference) {
+        self.self_update_channel = channel;
     }
 
     pub fn discovery_dirs(&self) -> &[PathBuf] {
@@ -543,5 +562,35 @@ mod tests {
             Some(PathBuf::from("/other/kb"))
         );
         assert!(loaded.tool_local_paths().is_empty());
+    }
+
+    #[test]
+    fn self_update_channel_defaults_to_release_and_round_trips_main() {
+        let dir = TempDir::new("self-update-channel");
+        let path = dir.0.join("settings.json");
+
+        let legacy_json = r#"{"sources_dir_override":null,"auto_update":{}}"#;
+        fs::write(&path, legacy_json).expect("write legacy settings");
+        let legacy = LauncherSettings::load_or_default(&path).expect("load legacy settings");
+        assert_eq!(
+            legacy.self_update_channel(),
+            super::SelfUpdateChannelPreference::Release
+        );
+
+        let mut settings = LauncherSettings::default();
+        assert_eq!(
+            settings.self_update_channel(),
+            super::SelfUpdateChannelPreference::Release
+        );
+        settings.set_self_update_channel(super::SelfUpdateChannelPreference::Main);
+        settings.save(&path).expect("save settings");
+
+        let raw = fs::read_to_string(&path).expect("read saved settings");
+        assert!(raw.contains(r#""self_update_channel": "main""#));
+        let reloaded = LauncherSettings::load_or_default(&path).expect("reload settings");
+        assert_eq!(
+            reloaded.self_update_channel(),
+            super::SelfUpdateChannelPreference::Main
+        );
     }
 }

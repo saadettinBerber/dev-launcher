@@ -104,11 +104,21 @@ pub fn format_update_source(channel: &UpdateChannel) -> &'static str {
     }
 }
 
-pub fn format_candidate_summary(channel: &UpdateChannel) -> String {
+pub fn format_candidate_summary_with_current(
+    channel: &UpdateChannel,
+    current_sha: Option<&str>,
+) -> String {
     match channel {
         UpdateChannel::Release(info) => format!("{} hazır", info.tag),
         UpdateChannel::SourceBuild { remote_sha, .. } => {
-            format!("Yeni commit ({}) hazır", short_sha(remote_sha))
+            match current_sha.map(str::trim).filter(|value| !value.is_empty()) {
+                Some(cur) => format!(
+                    "Yeni commit hazır: {} → {}",
+                    short_sha(cur),
+                    short_sha(remote_sha)
+                ),
+                None => format!("Yeni commit ({}) hazır", short_sha(remote_sha)),
+            }
         }
     }
 }
@@ -204,7 +214,7 @@ impl SettingsSection {
             }
             Self::Prerequisites => "sistem önkoşulları önkoşulları tara path hazır eksik",
             Self::About => {
-                "hakkında sürüm güncelleme kontrol et yeniden başlat github release kaynaktan derleme ayar dosyası kurulum kaydı kullanıcı kataloğu settings.json installed.json user_catalog.json dev-launcher"
+                "hakkında sürüm güncelleme kanalı kararlı release geliştirme main güncelleme kontrol et yeniden başlat github release kaynaktan derleme ayar dosyası kurulum kaydı kullanıcı kataloğu settings.json installed.json user_catalog.json dev-launcher"
             }
         }
     }
@@ -1393,6 +1403,14 @@ mod tests {
             "dev-launcher v0.1.0 (8c12e04)"
         );
         assert_eq!(format_build_version("0.1.0", None), "dev-launcher v0.1.0");
+        assert_eq!(
+            super::format_candidate_summary_with_current(&ch, Some(SHA_OLD)),
+            "Yeni commit hazır: 8c12e04 → d91b7a2"
+        );
+        assert_eq!(
+            super::format_candidate_summary_with_current(&ch, None),
+            "Yeni commit (d91b7a2) hazır"
+        );
     }
 
     #[test]
@@ -1734,6 +1752,15 @@ mod tests {
 
         let clean_match = matching_settings_sections("cargo clean", tools, &prereqs);
         assert_eq!(clean_match, vec![SettingsSection::AutoUpdate]);
+
+        assert_eq!(
+            matching_settings_sections("güncelleme kanalı", tools, &prereqs),
+            vec![SettingsSection::About]
+        );
+        assert_eq!(
+            matching_settings_sections("kararlı", tools, &prereqs),
+            vec![SettingsSection::About]
+        );
 
         assert!(matching_settings_sections("olmayan-ayar-xyz", tools, &prereqs).is_empty());
 

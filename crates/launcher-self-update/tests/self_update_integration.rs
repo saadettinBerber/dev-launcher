@@ -17,8 +17,8 @@ use launcher_self_update::{
     ApplyRequest, BINARY_BASENAME, BinaryReplacer, BuildInfo, CHECKSUMS_ASSET_NAME,
     DownloadRequest, ExtractSpec, HttpClient, HttpError, HttpResponse, PlatformTarget,
     ProcessRestarter, ReleaseFallbackReason, SelfUpdateConfig, SelfUpdateError, SelfUpdateStatus,
-    SelfUpdater, SelfUpdaterDeps, UpToDateChannel, UpdateChannel, compute_file_sha256,
-    extract_binary, parse_sha256_sums, verify_file_sha256,
+    SelfUpdater, SelfUpdaterDeps, UpToDateChannel, UpdateChannel, UpdateCheckStrategy,
+    compute_file_sha256, extract_binary, parse_sha256_sums, verify_file_sha256,
 };
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -395,6 +395,52 @@ fn check_prefers_release_when_newer() {
         }
     ));
     assert!(!h.remote.was_called());
+}
+
+#[test]
+fn source_branch_strategy_detects_new_commit_even_when_release_matches() {
+    let asset = PlatformTarget::MacOsAarch64.asset_name();
+    let http = FakeHttp::new().with_text(
+        &api_url(),
+        Ok(json_response(ok_release_json("v0.1.0", &asset, true))),
+    );
+    let mut h = Harness::new(PlatformTarget::MacOsAarch64, http, FakeRemote::ok(SHA_B));
+    h.config = h
+        .config
+        .with_strategy(UpdateCheckStrategy::SourceBranchOnly);
+    let status = h.updater("0.1.0", Some(SHA_A)).check_for_update();
+    assert!(matches!(
+        status,
+        SelfUpdateStatus::UpdateAvailable {
+            channel: UpdateChannel::SourceBuild {
+                ref remote_sha,
+                fallback_reason: ReleaseFallbackReason::ExplicitSourceBranch,
+            },
+            ..
+        } if remote_sha == SHA_B
+    ));
+    assert!(h.remote.was_called());
+}
+
+#[test]
+fn source_branch_strategy_reports_up_to_date_when_commit_matches() {
+    let mut h = Harness::new(
+        PlatformTarget::MacOsAarch64,
+        FakeHttp::new(),
+        FakeRemote::ok(SHA_A),
+    );
+    h.config = h
+        .config
+        .with_strategy(UpdateCheckStrategy::SourceBranchOnly);
+    let status = h.updater("0.1.0", Some(SHA_A)).check_for_update();
+    assert!(matches!(
+        status,
+        SelfUpdateStatus::UpToDate {
+            channel: UpToDateChannel::SourceBuild,
+            ..
+        }
+    ));
+    assert!(h.remote.was_called());
 }
 
 #[test]

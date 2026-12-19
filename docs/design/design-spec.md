@@ -14,6 +14,8 @@
 | [05-tasarim-sistemi.png](previews/05-tasarim-sistemi.png) | Derinlik katmanları (`tuval / kart / iç`), 6 vurgu paleti, tipografi, bileşen durumları, araç amblemleri ve uygulama ikonu konsepti. |
 | [08-rehber-koyu.png](previews/08-rehber-koyu.png) | Rehber ve SSS ekranı — Koyu tema, sol kategori şeridi, araç türleri özet kartı ve açılır/kapanır soru-cevap akordeonu. |
 | [09-rehber-acik.png](previews/09-rehber-acik.png) | Rehber ve SSS ekranı — Açık tema ve aktif `git` araması (`3 / 12 SONUÇ`). |
+| [10-hakkinda-guncelleme-kanali-koyu.png](previews/10-hakkinda-guncelleme-kanali-koyu.png) | Ayarlar → Hakkında — Koyu tema, `Güncelleme Kanalı` seçici (`Kararlı (Release)` / `Geliştirme (main)`) ve `main` kanalında `GÜNCELLEME VAR` durumu. |
+| [11-hakkinda-guncelleme-kanali-acik.png](previews/11-hakkinda-guncelleme-kanali-acik.png) | Ayarlar → Hakkında — Açık tema, `Kararlı (Release)` kanalında `GÜNCEL` durumu ve alt kartta `Geliştirme (main)` karşılaştırması. |
 
 ## 1. Kullanıcı görevi ve kapsam
 

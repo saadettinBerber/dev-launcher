@@ -96,6 +96,13 @@ impl PlatformTarget {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpdateCheckStrategy {
+    #[default]
+    ReleaseWithSourceFallback,
+    SourceBranchOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfUpdateConfig {
     pub github_repo: String,
@@ -103,6 +110,7 @@ pub struct SelfUpdateConfig {
     pub branch: String,
     pub clean_target: bool,
     pub target: Option<PlatformTarget>,
+    pub strategy: UpdateCheckStrategy,
 }
 
 impl Default for SelfUpdateConfig {
@@ -113,6 +121,7 @@ impl Default for SelfUpdateConfig {
             branch: DEFAULT_BRANCH.to_owned(),
             clean_target: true,
             target: PlatformTarget::current(),
+            strategy: UpdateCheckStrategy::default(),
         }
     }
 }
@@ -127,6 +136,11 @@ impl SelfUpdateConfig {
 
     pub fn with_clean_target(mut self, clean_target: bool) -> Self {
         self.clean_target = clean_target;
+        self
+    }
+
+    pub fn with_strategy(mut self, strategy: UpdateCheckStrategy) -> Self {
+        self.strategy = strategy;
         self
     }
 }
