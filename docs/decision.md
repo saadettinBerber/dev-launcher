@@ -10,6 +10,7 @@
 
 | Kaynak | Erişim | Konum |
 |---|---|---|
+| Mimari tasarım | Markdown | [architecture.md](architecture.md) |
 | Araştırma ve mimari tasarım | Markdown | [research.md](plans/research.md) |
 | Karar ve plan biçimi | Markdown | `clean-skillcraft` (`skills/partials/decision-format.md`, `skills/cores/decision-management.md`) |
 | Rust geliştirme standartları | Markdown | `rust-development` (`AGENTS.md`, `docs/clean-code.md`, `docs/proje-yapisi.md`) |
