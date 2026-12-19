@@ -773,46 +773,67 @@ fn external_badge_detail(
 ) -> BadgeDetail {
     let source_label = external_source_label(source);
     let display_path = short_display_path(path);
-    let manage_hint = Some("Yönetmek için “Yönetime Al” düğmesini kullan.".to_owned());
     match version {
-        ExternalVersionState::UpToDate { local_sha } => BadgeDetail::new(
-            "Yüklü ve güncel",
-            vec![
-                BadgeDetailRow::plain("Kaynak", source_label, BadgeDetailTone::Neutral),
-                BadgeDetailRow::mono("Sürüm", short_sha(local_sha), BadgeDetailTone::Success),
-                BadgeDetailRow::mono("Konum", display_path, BadgeDetailTone::Muted),
-            ],
-            manage_hint,
-        ),
+        ExternalVersionState::UpToDate { local_sha } => {
+            external_up_to_date_detail(source_label, local_sha, display_path)
+        }
         ExternalVersionState::UpdateAvailable {
             local_sha,
             remote_sha,
-        } => BadgeDetail::new(
-            "Güncelleme var",
-            vec![
-                BadgeDetailRow::mono("Mevcut", short_sha(local_sha), BadgeDetailTone::Neutral),
-                BadgeDetailRow::mono("Yeni", short_sha(remote_sha), BadgeDetailTone::Warning),
-                BadgeDetailRow::plain("Kaynak", source_label, BadgeDetailTone::Muted),
-            ],
-            Some("Güncellemek için “Yönetime Al” düğmesini kullan.".to_owned()),
-        ),
+        } => external_update_available_detail(source_label, local_sha, remote_sha),
         ExternalVersionState::CheckFailed { local_sha, reason } => {
             external_check_failed_detail(source_label, local_sha.as_deref(), reason)
         }
-        ExternalVersionState::Unknown => BadgeDetail::new(
-            "Yüklü · Sürüm doğrulanamadı",
-            vec![
-                BadgeDetailRow::plain("Kaynak", source_label, BadgeDetailTone::Neutral),
-                BadgeDetailRow::mono("Konum", display_path, BadgeDetailTone::Info),
-                BadgeDetailRow::plain(
-                    "Not",
-                    "Uzak sürümle karşılaştırılamadı",
-                    BadgeDetailTone::Muted,
-                ),
-            ],
-            manage_hint,
-        ),
+        ExternalVersionState::Unknown => external_unknown_detail(source_label, display_path),
     }
+}
+
+fn external_up_to_date_detail(
+    source_label: &str,
+    local_sha: &str,
+    display_path: String,
+) -> BadgeDetail {
+    let hint = "Harici git deposunda güncel. İstersen ··· menüsünden yönetime alabilirsin.";
+    BadgeDetail::new(
+        "Yüklü ve güncel",
+        vec![
+            BadgeDetailRow::plain("Kaynak", source_label, BadgeDetailTone::Neutral),
+            BadgeDetailRow::mono("Sürüm", short_sha(local_sha), BadgeDetailTone::Success),
+            BadgeDetailRow::mono("Konum", display_path, BadgeDetailTone::Muted),
+        ],
+        Some(hint.to_owned()),
+    )
+}
+
+fn external_update_available_detail(
+    source_label: &str,
+    local_sha: &str,
+    remote_sha: &str,
+) -> BadgeDetail {
+    let hint = "Yerinde güncellemek için karttaki “Güncelle” düğmesini kullan.";
+    BadgeDetail::new(
+        "Güncelleme var",
+        vec![
+            BadgeDetailRow::mono("Mevcut", short_sha(local_sha), BadgeDetailTone::Neutral),
+            BadgeDetailRow::mono("Yeni", short_sha(remote_sha), BadgeDetailTone::Warning),
+            BadgeDetailRow::plain("Kaynak", source_label, BadgeDetailTone::Muted),
+        ],
+        Some(hint.to_owned()),
+    )
+}
+
+fn external_unknown_detail(source_label: &str, display_path: String) -> BadgeDetail {
+    let note = "Uzak sürümle karşılaştırılamadı";
+    let hint = "Yönetmek için “Yönetime Al” düğmesini kullan.";
+    BadgeDetail::new(
+        "Yüklü · Sürüm doğrulanamadı",
+        vec![
+            BadgeDetailRow::plain("Kaynak", source_label, BadgeDetailTone::Neutral),
+            BadgeDetailRow::mono("Konum", display_path, BadgeDetailTone::Info),
+            BadgeDetailRow::plain("Not", note, BadgeDetailTone::Muted),
+        ],
+        Some(hint.to_owned()),
+    )
 }
 
 fn external_check_failed_detail(
@@ -1064,8 +1085,8 @@ pub fn initial_runtimes(
 #[cfg(test)]
 mod tests {
     use super::{
-        SELF_UPDATE_TOOL_ID, SelfUpdateUiState, ToolBadgeKind, ToolFilter, ToolRuntime,
-        compute_counts, format_build_version, format_update_source, initial_runtimes,
+        BadgeDetail, SELF_UPDATE_TOOL_ID, SelfUpdateUiState, ToolBadgeKind, ToolFilter,
+        ToolRuntime, compute_counts, format_build_version, format_update_source, initial_runtimes,
         is_log_tool_active, matches_search, short_display_path, short_sha,
     };
     use crate::theme::ThemePalette;
@@ -1203,97 +1224,124 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn external_tool_badge_filters_and_action_match_contract() {
-        let catalog = Catalog::bundled().expect("bundled catalog");
-        let kb = catalog.find("kb").expect("kb exists");
-        let palette = ThemePalette::resolve(launcher_catalog::ThemePreference::Dark, "blue", true);
-        let rt = ToolRuntime {
+    fn external_runtime(path: &str, version: ExternalVersionState) -> ToolRuntime {
+        ToolRuntime {
             status: ToolStatus::External {
-                path: PathBuf::from("/Users/dev/projects/dev-workflow/kb"),
+                path: PathBuf::from(path),
                 source: ExternalSource::DiscoveryDir,
-                version: ExternalVersionState::Unknown,
+                version,
             },
             ..ToolRuntime::default()
-        };
+        }
+    }
 
+    fn dark_palette() -> ThemePalette {
+        ThemePalette::resolve(launcher_catalog::ThemePreference::Dark, "blue", true)
+    }
+
+    fn hint_of(detail: &BadgeDetail) -> &str {
+        detail.hint.as_deref().unwrap_or("")
+    }
+
+    #[test]
+    fn external_unknown_tool_badge_filters_and_action_match_contract() {
+        let rt = external_runtime(
+            "/Users/dev/projects/dev-workflow/kb",
+            ExternalVersionState::Unknown,
+        );
+        let p = dark_palette();
         assert_eq!(rt.badge(), ToolBadgeKind::External);
-        assert_eq!(rt.badge().label(), "YÜKLÜ");
-        assert_eq!(rt.badge_color(&palette), palette.status_info);
+        assert_eq!(
+            (rt.badge().label(), rt.badge_color(&p)),
+            ("YÜKLÜ", p.status_info)
+        );
         assert_eq!(rt.action_button_kind(), ButtonKind::Inset);
-        assert!(rt.is_installed());
-        assert!(!rt.has_update());
-        assert!(!rt.is_external_git_updatable());
+        assert!(rt.is_installed() && !rt.has_update() && !rt.is_external_git_updatable());
         assert!(rt.matches_filter(ToolFilter::Installed));
         assert!(!rt.matches_filter(ToolFilter::Missing));
         assert!(!rt.matches_filter(ToolFilter::Updates));
         assert_eq!(rt.primary_action_label(ToolKind::CargoBin), "Yönetime Al");
         assert_eq!(rt.commit_summary(), "Yüklü");
+    }
+
+    #[test]
+    fn external_unknown_tool_badge_detail_matches_contract() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let kb = catalog.find("kb").expect("kb exists");
+        let rt = external_runtime(
+            "/Users/dev/projects/dev-workflow/kb",
+            ExternalVersionState::Unknown,
+        );
         let detail = rt.badge_detail(kb);
         assert_eq!(detail.title, "Yüklü · Sürüm doğrulanamadı");
         assert_eq!(detail.rows[0].label, "Kaynak");
         assert_eq!(detail.rows[0].value, "Klasör");
         assert_eq!(detail.rows[1].label, "Konum");
         assert_eq!(detail.rows[1].value, "…/dev-workflow/kb");
-        assert!(detail.hint.is_some());
+        assert!(hint_of(&detail).contains("Yönetime Al"));
+    }
 
-        let ext_up_to_date = ToolRuntime {
-            status: ToolStatus::External {
-                path: PathBuf::from("/Users/dev/dsh-bridge"),
-                source: ExternalSource::DiscoveryDir,
-                version: ExternalVersionState::UpToDate {
-                    local_sha: SHA_OLD.to_owned(),
-                },
-            },
-            ..ToolRuntime::default()
+    #[test]
+    fn external_up_to_date_git_tool_badge_and_action_match_contract() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let kb = catalog.find("kb").expect("kb exists");
+        let version = ExternalVersionState::UpToDate {
+            local_sha: SHA_OLD.to_owned(),
         };
-        assert_eq!(ext_up_to_date.badge().label(), "YÜKLÜ");
-        assert_eq!(ext_up_to_date.badge_color(&palette), palette.status_success);
-        assert_eq!(ext_up_to_date.action_button_kind(), ButtonKind::Inset);
-        assert!(!ext_up_to_date.has_update());
-        assert!(ext_up_to_date.is_external_git_updatable());
+        let rt = external_runtime("/Users/dev/dsh-bridge", version);
+        let p = dark_palette();
         assert_eq!(
-            ext_up_to_date.primary_action_label(ToolKind::KnowledgeRepo),
-            "Eşitle"
+            (rt.badge().label(), rt.badge_color(&p)),
+            ("YÜKLÜ", p.status_success)
         );
-        assert_eq!(
-            ext_up_to_date.primary_action_label(ToolKind::CargoBin),
-            "Yeniden Kur"
-        );
-        assert_eq!(ext_up_to_date.commit_summary(), "8c12e04");
-        assert_eq!(ext_up_to_date.badge_detail(kb).title, "Yüklü ve güncel");
+        assert_eq!(rt.action_button_kind(), ButtonKind::Inset);
+        assert!(!rt.has_update() && rt.is_external_git_updatable());
+        assert_eq!(rt.primary_action_label(ToolKind::KnowledgeRepo), "Eşitle");
+        assert_eq!(rt.primary_action_label(ToolKind::CargoBin), "Yeniden Kur");
+        assert_eq!(rt.commit_summary(), "8c12e04");
+        let detail = rt.badge_detail(kb);
+        assert_eq!(detail.title, "Yüklü ve güncel");
+        let hint = hint_of(&detail);
+        assert!(hint.contains("···") && !hint.contains("“Yönetime Al”"));
+    }
 
-        let ext_outdated = ToolRuntime {
-            status: ToolStatus::External {
-                path: PathBuf::from("/Users/dev/dsh-bridge"),
-                source: ExternalSource::DiscoveryDir,
-                version: ExternalVersionState::UpdateAvailable {
-                    local_sha: SHA_OLD.to_owned(),
-                    remote_sha: SHA_NEW.to_owned(),
-                },
-            },
-            ..ToolRuntime::default()
+    #[test]
+    fn external_outdated_git_tool_badge_and_action_match_contract() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let version = ExternalVersionState::UpdateAvailable {
+            local_sha: SHA_OLD.to_owned(),
+            remote_sha: SHA_NEW.to_owned(),
         };
-        assert_eq!(ext_outdated.badge().label(), "YÜKLÜ");
-        assert_eq!(ext_outdated.badge_color(&palette), palette.status_warning);
-        assert_eq!(ext_outdated.action_button_kind(), ButtonKind::Solid);
-        assert!(ext_outdated.has_update());
-        assert!(ext_outdated.has_external_update());
-        assert!(ext_outdated.is_external_git_updatable());
-        assert!(ext_outdated.matches_filter(ToolFilter::Updates));
+        let rt = external_runtime("/Users/dev/dsh-bridge", version);
+        let p = dark_palette();
         assert_eq!(
-            ext_outdated.primary_action_label(ToolKind::ScriptTool),
-            "Güncelle"
+            (rt.badge().label(), rt.badge_color(&p)),
+            ("YÜKLÜ", p.status_warning)
         );
-        assert_eq!(ext_outdated.commit_summary(), "8c12e04 → d91b7a2");
-        let outdated_detail = ext_outdated.badge_detail(kb);
-        assert_eq!(outdated_detail.title, "Güncelleme var");
-        assert_eq!(outdated_detail.rows[0].value, "8c12e04");
-        assert_eq!(outdated_detail.rows[1].value, "d91b7a2");
-
-        let mut runtimes = BTreeMap::new();
-        runtimes.insert("dsh-bridge".to_owned(), ext_outdated);
+        assert_eq!(rt.action_button_kind(), ButtonKind::Solid);
+        assert!(rt.has_update() && rt.has_external_update() && rt.is_external_git_updatable());
+        assert!(rt.matches_filter(ToolFilter::Updates));
+        assert_eq!(rt.primary_action_label(ToolKind::ScriptTool), "Güncelle");
+        assert_eq!(rt.commit_summary(), "8c12e04 → d91b7a2");
+        let runtimes = BTreeMap::from([("dsh-bridge".to_owned(), rt)]);
         assert_eq!(compute_counts(catalog.tools(), &runtimes).updates, 1);
+    }
+
+    #[test]
+    fn external_outdated_git_tool_badge_detail_matches_contract() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let kb = catalog.find("kb").expect("kb exists");
+        let version = ExternalVersionState::UpdateAvailable {
+            local_sha: SHA_OLD.to_owned(),
+            remote_sha: SHA_NEW.to_owned(),
+        };
+        let rt = external_runtime("/Users/dev/dsh-bridge", version);
+        let detail = rt.badge_detail(kb);
+        assert_eq!(detail.title, "Güncelleme var");
+        assert_eq!(detail.rows[0].value, "8c12e04");
+        assert_eq!(detail.rows[1].value, "d91b7a2");
+        let hint = hint_of(&detail);
+        assert!(hint.contains("“Güncelle”") && !hint.contains("Yönetime Al"));
     }
 
     #[test]
