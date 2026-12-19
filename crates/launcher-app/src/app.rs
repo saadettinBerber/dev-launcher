@@ -48,7 +48,7 @@ use crate::views::{
     log_drawer::{render_log_drawer, render_status_bar, render_status_bar_with_summary},
     settings_view::render_settings_view,
     toolbar::{render_global_header, render_tools_subbar},
-    tools_grid::render_tools_grid,
+    tools_grid::{grid_column_count, render_tools_grid},
     tools_table::render_tools_table,
 };
 
@@ -1857,7 +1857,7 @@ impl Render for LauncherApp {
                     .collect();
 
                 let viewport_width: f32 = window.viewport_size().width.into();
-                let columns = if viewport_width >= 860.0 { 2 } else { 1 };
+                let columns = grid_column_count(viewport_width);
 
                 let main_list = match self.workspace.settings().view_mode() {
                     ViewMode::Grid => div().w_full().child(render_tools_grid(

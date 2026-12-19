@@ -9,6 +9,17 @@ use crate::widgets::{
     indeterminate_bar, industrial_switch, status_badge_popover, tool_icon_badge, tool_more_menu,
 };
 
+const GRID_PADDING_X: f32 = 48.0;
+const GRID_GAP: f32 = 16.0;
+const MIN_CARD_WIDTH: f32 = 360.0;
+const MAX_GRID_COLUMNS: usize = 4;
+
+pub fn grid_column_count(viewport_width: f32) -> usize {
+    let available = (viewport_width - GRID_PADDING_X).max(0.0);
+    let cols = ((available + GRID_GAP) / (MIN_CARD_WIDTH + GRID_GAP)).floor() as usize;
+    cols.clamp(1, MAX_GRID_COLUMNS)
+}
+
 pub fn render_tools_grid(
     tools: &[ToolSpec],
     app: &LauncherApp,
@@ -23,7 +34,7 @@ pub fn render_tools_grid(
         .pb(px(24.0))
         .flex()
         .flex_col()
-        .gap(px(18.0));
+        .gap(px(16.0));
 
     if tools.is_empty() {
         return grid.child(
@@ -43,7 +54,7 @@ pub fn render_tools_grid(
     let mut idx = 0;
     while idx < tools.len() {
         let end = (idx + cols).min(tools.len());
-        let mut row = div().w_full().flex().flex_row().gap(px(20.0));
+        let mut row = div().w_full().flex().flex_row().gap(px(GRID_GAP));
 
         for spec in &tools[idx..end] {
             row = row.child(render_tool_card(spec, app, palette, cx));
@@ -51,28 +62,9 @@ pub fn render_tools_grid(
 
         let filled = end - idx;
         if end == tools.len() && filled < cols {
-            row = row.child(
-                div()
-                    .flex_1()
-                    .min_w(px(320.0))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(palette.text_secondary)
-                            .child(format!("{} araç listeleniyor", tools.len())),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(palette.text_secondary)
-                            .child(app.paths().sources_dir().display().to_string()),
-                    ),
-            );
+            for _ in filled..cols {
+                row = row.child(div().flex_1().min_w(px(0.0)));
+            }
         }
 
         grid = grid.child(row);
@@ -142,7 +134,7 @@ fn render_tool_card(
                     &spec.effective_monogram(),
                     spec.kind(),
                     app.icon_path_for(spec),
-                    52.0,
+                    56.0,
                     palette,
                 ))
                 .child(
@@ -220,7 +212,7 @@ fn render_tool_card(
 
     let mut card = div()
         .flex_1()
-        .min_w(px(320.0))
+        .min_w(px(0.0))
         .min_h(px(184.0))
         .p(px(18.0))
         .rounded(px(4.0))
@@ -277,7 +269,7 @@ fn render_tool_card(
                 gpui_kit::ElementId::Name(format!("card-act-{}", spec.id()).into()),
                 runtime.primary_action_label(spec.kind()),
                 action_kind,
-                Some(if runtime.building { 128.0 } else { 196.0 }),
+                Some(if runtime.building { 112.0 } else { 148.0 }),
                 34.0,
                 Some(runtime.primary_action_tooltip(spec.kind()).to_owned()),
                 palette,
@@ -346,4 +338,18 @@ fn inline_issue_text(runtime: &ToolRuntime) -> Option<String> {
         ));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grid_column_count;
+
+    #[test]
+    fn grid_column_count_scales_from_one_to_four_columns() {
+        assert_eq!(grid_column_count(720.0), 1);
+        assert_eq!(grid_column_count(960.0), 2);
+        assert_eq!(grid_column_count(1240.0), 3);
+        assert_eq!(grid_column_count(1680.0), 4);
+        assert_eq!(grid_column_count(2560.0), 4);
+    }
 }

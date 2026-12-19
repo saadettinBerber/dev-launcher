@@ -37,12 +37,16 @@ pub enum ButtonKind {
     Ghost,
 }
 
+fn icon_corner_radius(size: f32) -> f32 {
+    (size * 0.22).round().max(6.0)
+}
+
 pub fn app_emblem(palette: &ThemePalette, size: f32) -> Div {
     div()
         .w(px(size))
         .h(px(size))
         .flex_shrink_0()
-        .rounded(px((size * 0.22).round()))
+        .rounded(px(icon_corner_radius(size)))
         .overflow_hidden()
         .border_1()
         .border_color(palette.border_subtle)
@@ -63,22 +67,23 @@ pub fn tool_icon_badge(
 ) -> AnyElement {
     let colors = palette.monogram_colors(kind);
     let fallback_text = monogram.to_owned();
+    let radius = icon_corner_radius(size);
 
     match icon_path {
         Some(path) => div()
             .w(px(size))
             .h(px(size))
             .flex_shrink_0()
-            .rounded(px(4.0))
+            .rounded(px(radius))
             .overflow_hidden()
             .bg(palette.surface_inset)
             .border_1()
-            .border_color(colors.border)
+            .border_color(palette.border_subtle.opacity(0.45))
             .child(
                 img(path)
                     .w_full()
                     .h_full()
-                    .object_fit(ObjectFit::Contain)
+                    .object_fit(ObjectFit::Cover)
                     .with_fallback(move || {
                         render_monogram_box(&fallback_text, colors, size).into_any_element()
                     }),
@@ -90,11 +95,12 @@ pub fn tool_icon_badge(
 
 fn render_monogram_box(monogram: &str, colors: ToolMonogramColors, size: f32) -> Div {
     let font_size = (size * 0.29).round().max(10.0);
+    let radius = icon_corner_radius(size);
     div()
         .w(px(size))
         .h(px(size))
         .flex_shrink_0()
-        .rounded(px(4.0))
+        .rounded(px(radius))
         .bg(colors.bg)
         .border_1()
         .border_color(colors.border)
@@ -588,3 +594,14 @@ trait ConditionalStyle: Sized {
 }
 
 impl ConditionalStyle for gpui_kit::Stateful<Div> {}
+
+#[cfg(test)]
+mod tests {
+    use super::icon_corner_radius;
+
+    #[test]
+    fn icon_corner_radius_matches_squircle_ratio() {
+        assert_eq!(icon_corner_radius(56.0), 12.0);
+        assert_eq!(icon_corner_radius(28.0), 6.0);
+    }
+}
