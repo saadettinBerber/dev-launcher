@@ -4,7 +4,7 @@
 
 **Geliştirme dili** Rust
 
-**19 Aralık 2026** · `D1-saadettinBerber`–`D5-saadettinBerber` ve `R1` tamamlandı. `R2` final refactor sıradadır.
+**19 Aralık 2026** · Planlanan tüm işler (`D1-saadettinBerber`–`D5-saadettinBerber`, `R1`, `R2`) tamamlandı. v2 katmanlı kart tasarımı uygulandı.
 
 ## Kaynaklar
 

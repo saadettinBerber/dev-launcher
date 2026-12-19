@@ -105,6 +105,6 @@ launcher-app (gpui-kit = "=0.11.0" arayüzü, zamanlayıcı)
 | 3 | `R1` | `main` | `launcher-platform` ve `launcher-catalog` birleşik refactor ve doğrulama | Tamamlandı (`78c46c6`) |
 | 4 | `D4-saadettinBerber` | `feat/installer-engine` | `launcher-installer`: adaptörler, canlı log, `target/` temizliği ve geçici git repo testleri | Tamamlandı (`44ddba6`) |
 | 5 | `D5-saadettinBerber` | `feat/gpui-desktop-app` | `launcher-app`: `gpui-kit` penceresi, filtreler, kur/güncelle, `auto_update`, Ayarlar ve ikon | Tamamlandı (`959cd92`) |
-| 6 | `R2` | `main` | Tam uygulama ve test refactor | Bekliyor |
+| 6 | `R2` | `main` | v2 tasarım uyarlaması, ortak rozet/eylem kaynakları ve tam uygulama refactor | Tamamlandı |
 
 Güncel durum, kabul koşulları ve birleştirme kuralları için [decision.md](decision.md) dosyasını esas al.
