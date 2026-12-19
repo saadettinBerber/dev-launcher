@@ -3,7 +3,7 @@ use gpui_kit::{
     component::{Theme, ThemeMode},
     rgb,
 };
-use launcher_catalog::ThemePreference;
+use launcher_catalog::{ThemePreference, ToolKind};
 use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,10 +91,19 @@ impl AccentPreset {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolMonogramColors {
+    pub bg: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThemePalette {
     pub is_dark: bool,
-    pub surface_main: Hsla,
-    pub surface_inner: Hsla,
+    pub surface_canvas: Hsla,
+    pub surface_card: Hsla,
+    pub surface_inset: Hsla,
+    pub surface_log_inner: Hsla,
     pub surface_hover: Hsla,
     pub border_subtle: Hsla,
     pub text_primary: Hsla,
@@ -124,14 +133,16 @@ impl ThemePalette {
         if is_dark {
             Self {
                 is_dark: true,
-                surface_main: rgb(0x121316).into(),
-                surface_inner: rgb(0x060607).into(),
-                surface_hover: rgb(0x1A1C21).into(),
-                border_subtle: rgb(0x26282E).into(),
+                surface_canvas: rgb(0x0B0C10).into(),
+                surface_card: rgb(0x13151B).into(),
+                surface_inset: rgb(0x191C24).into(),
+                surface_log_inner: rgb(0x08090C).into(),
+                surface_hover: rgb(0x1E222C).into(),
+                border_subtle: rgb(0x252834).into(),
                 text_primary: rgb(0xF2F1EE).into(),
-                text_secondary: rgb(0x9A9CA6).into(),
-                btn_primary_bg: rgb(0xFFFFFF).into(),
-                btn_primary_fg: rgb(0x0B0B0C).into(),
+                text_secondary: rgb(0x989CA8).into(),
+                btn_primary_bg: rgb(0xF2F1EE).into(),
+                btn_primary_fg: rgb(0x0B0C10).into(),
                 status_success: rgb(0x3FD6B8).into(),
                 status_warning: rgb(0xFFC14D).into(),
                 status_error: rgb(0xFF6259).into(),
@@ -143,10 +154,12 @@ impl ThemePalette {
         } else {
             Self {
                 is_dark: false,
-                surface_main: rgb(0xF2F1EE).into(),
-                surface_inner: rgb(0xE9E8E4).into(),
-                surface_hover: rgb(0xE4E2DC).into(),
-                border_subtle: rgb(0xD4D2CC).into(),
+                surface_canvas: rgb(0xEEEDE9).into(),
+                surface_card: rgb(0xFFFFFF).into(),
+                surface_inset: rgb(0xE7E5DF).into(),
+                surface_log_inner: rgb(0xE7E5DF).into(),
+                surface_hover: rgb(0xF5F4F0).into(),
+                border_subtle: rgb(0xD6D4CE).into(),
                 text_primary: rgb(0x101014).into(),
                 text_secondary: rgb(0x55555F).into(),
                 btn_primary_bg: rgb(0x101014).into(),
@@ -159,6 +172,27 @@ impl ThemePalette {
                 accent_fill_hex,
                 accent_label,
             }
+        }
+    }
+
+    pub fn monogram_colors(&self, kind: ToolKind) -> ToolMonogramColors {
+        let (bg, border, text) = if self.is_dark {
+            match kind {
+                ToolKind::CargoBin => (0x152238, 0x284775, 0x74AAFF),
+                ToolKind::KnowledgeRepo => (0x0F2B26, 0x1E5E52, 0x3FD6B8),
+                ToolKind::ScriptTool => (0x2D2010, 0x6A4816, 0xFFC14D),
+            }
+        } else {
+            match kind {
+                ToolKind::CargoBin => (0xE6EFFD, 0xB8CEF5, 0x1659C4),
+                ToolKind::KnowledgeRepo => (0xE2F4F0, 0xA8DDD2, 0x0A7563),
+                ToolKind::ScriptTool => (0xFBF0DC, 0xE6C78F, 0x8A5800),
+            }
+        };
+        ToolMonogramColors {
+            bg: rgb(bg).into(),
+            border: rgb(border).into(),
+            text: rgb(text).into(),
         }
     }
 }
@@ -187,8 +221,8 @@ fn resolve_accent_hexes(spec: &str, is_dark: bool) -> (u32, u32, &'static str) {
     }
 
     if let Some(custom) = parse_hex_color(spec) {
-        let surface = if is_dark { 0x121316 } else { 0xF2F1EE };
-        let text = ensure_accessible_text(custom, surface, is_dark);
+        let card_surface = if is_dark { 0x13151B } else { 0xFFFFFF };
+        let text = ensure_accessible_text(custom, card_surface, is_dark);
         return (custom, text, "Özel");
     }
 
@@ -257,18 +291,18 @@ pub fn apply_to_gpui_theme(palette: &ThemePalette, cx: &mut App) {
         } else {
             Rc::make_mut(&mut theme.light_theme)
         };
-        let bg = Some(format_hex_color(if palette.is_dark { 0x121316 } else { 0xF2F1EE }).into());
+        let bg = Some(format_hex_color(if palette.is_dark { 0x0B0C10 } else { 0xEEEDE9 }).into());
         let fg = Some(format_hex_color(if palette.is_dark { 0xF2F1EE } else { 0x101014 }).into());
         let muted =
-            Some(format_hex_color(if palette.is_dark { 0x060607 } else { 0xE9E8E4 }).into());
+            Some(format_hex_color(if palette.is_dark { 0x191C24 } else { 0xE7E5DF }).into());
         let muted_fg =
-            Some(format_hex_color(if palette.is_dark { 0x9A9CA6 } else { 0x55555F }).into());
+            Some(format_hex_color(if palette.is_dark { 0x989CA8 } else { 0x55555F }).into());
         let border =
-            Some(format_hex_color(if palette.is_dark { 0x26282E } else { 0xD4D2CC }).into());
+            Some(format_hex_color(if palette.is_dark { 0x252834 } else { 0xD6D4CE }).into());
         let primary =
-            Some(format_hex_color(if palette.is_dark { 0xFFFFFF } else { 0x101014 }).into());
+            Some(format_hex_color(if palette.is_dark { 0xF2F1EE } else { 0x101014 }).into());
         let primary_fg =
-            Some(format_hex_color(if palette.is_dark { 0x0B0B0C } else { 0xF2F1EE }).into());
+            Some(format_hex_color(if palette.is_dark { 0x0B0C10 } else { 0xF2F1EE }).into());
         let accent = Some(format_hex_color(palette.accent_fill_hex).into());
         target.colors.background = bg;
         target.colors.foreground = fg;
@@ -280,9 +314,9 @@ pub fn apply_to_gpui_theme(palette: &ThemePalette, cx: &mut App) {
         target.colors.accent = accent;
         target.colors.accent_foreground = Some("#FFFFFF".into());
 
-        theme.colors.background = palette.surface_main;
+        theme.colors.background = palette.surface_canvas;
         theme.colors.foreground = palette.text_primary;
-        theme.colors.muted = palette.surface_inner;
+        theme.colors.muted = palette.surface_inset;
         theme.colors.muted_foreground = palette.text_secondary;
         theme.colors.border = palette.border_subtle;
         theme.colors.primary = palette.btn_primary_bg;
@@ -297,19 +331,19 @@ mod tests {
     use super::{AccentPreset, contrast_ratio, format_hex_color, parse_hex_color};
 
     #[test]
-    fn all_accent_presets_meet_wcag_aa_contrast_on_both_themes() {
-        let dark_surface = 0x121316;
-        let light_surface = 0xF2F1EE;
+    fn all_accent_presets_meet_wcag_aa_contrast_on_both_card_surfaces() {
+        let dark_card = 0x13151B;
+        let light_card = 0xFFFFFF;
 
         for preset in AccentPreset::ALL {
-            let dark_ratio = contrast_ratio(preset.dark_text_hex(), dark_surface);
+            let dark_ratio = contrast_ratio(preset.dark_text_hex(), dark_card);
             assert!(
                 dark_ratio >= 4.5,
                 "{} dark text contrast too low: {dark_ratio:.2}",
                 preset.label()
             );
 
-            let light_ratio = contrast_ratio(preset.light_text_hex(), light_surface);
+            let light_ratio = contrast_ratio(preset.light_text_hex(), light_card);
             assert!(
                 light_ratio >= 4.5,
                 "{} light text contrast too low: {light_ratio:.2}",

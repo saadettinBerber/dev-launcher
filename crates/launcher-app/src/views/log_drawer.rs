@@ -6,7 +6,7 @@ use gpui_kit::{
 use crate::app::LauncherApp;
 use crate::state::{FilterCounts, LogEntry, LogLevel};
 use crate::theme::ThemePalette;
-use crate::widgets::{ButtonKind, action_button, status_badge};
+use crate::widgets::{ButtonKind, action_button_sized, status_badge};
 
 pub fn render_log_drawer(
     entries: &[LogEntry],
@@ -26,10 +26,9 @@ pub fn render_log_drawer(
 
     let header = div()
         .w_full()
-        .h(px(38.0))
-        .px(px(16.0))
-        .bg(palette.surface_main)
-        .border_t_1()
+        .h(px(42.0))
+        .px(px(18.0))
+        .bg(palette.surface_card)
         .border_b_1()
         .border_color(palette.border_subtle)
         .flex()
@@ -62,28 +61,34 @@ pub fn render_log_drawer(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(action_button(
+                .child(action_button_sized(
                     "log-copy",
                     "Kopyala",
-                    ButtonKind::Outline,
+                    ButtonKind::Inset,
+                    None,
+                    28.0,
                     palette,
                     move |_, cx| {
                         e_copy.update(cx, |this, cx| this.copy_logs(cx));
                     },
                 ))
-                .child(action_button(
+                .child(action_button_sized(
                     "log-clear",
                     "Temizle",
-                    ButtonKind::Outline,
+                    ButtonKind::Inset,
+                    None,
+                    28.0,
                     palette,
                     move |_, cx| {
                         e_clear.update(cx, |this, cx| this.clear_logs(cx));
                     },
                 ))
-                .child(action_button(
+                .child(action_button_sized(
                     "log-close",
                     "Kapat",
                     ButtonKind::Ghost,
+                    None,
+                    28.0,
                     palette,
                     move |_, cx| {
                         e_close.update(cx, |this, cx| this.toggle_log_drawer(cx));
@@ -94,11 +99,11 @@ pub fn render_log_drawer(
     let mut body = div()
         .id("log-scroll-body")
         .w_full()
-        .h(px(220.0))
+        .h(px(210.0))
         .overflow_y_scroll()
-        .bg(palette.surface_inner)
-        .px(px(16.0))
-        .py(px(10.0))
+        .bg(palette.surface_log_inner)
+        .px(px(18.0))
+        .py(px(12.0))
         .flex()
         .flex_col()
         .gap(px(4.0));
@@ -113,8 +118,7 @@ pub fn render_log_drawer(
     } else {
         for entry in entries.iter().rev().take(200).rev() {
             let color = match entry.level {
-                LogLevel::Info => palette.text_primary,
-                LogLevel::Git => palette.text_primary,
+                LogLevel::Info | LogLevel::Git => palette.text_primary,
                 LogLevel::Cargo => palette.accent_text,
                 LogLevel::Success => palette.status_success,
                 LogLevel::Warn => palette.status_warning,
@@ -127,7 +131,7 @@ pub fn render_log_drawer(
                     .text_size(px(12.0))
                     .child(
                         div()
-                            .w(px(62.0))
+                            .w(px(58.0))
                             .text_color(palette.text_secondary)
                             .child(entry.timestamp.clone()),
                     )
@@ -142,7 +146,19 @@ pub fn render_log_drawer(
         }
     }
 
-    div().w_full().flex().flex_col().child(header).child(body)
+    div().w_full().px(px(24.0)).pb(px(14.0)).child(
+        div()
+            .w_full()
+            .rounded(px(4.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(palette.border_subtle)
+            .bg(palette.surface_card)
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body),
+    )
 }
 
 pub fn render_status_bar(
@@ -161,8 +177,8 @@ pub fn render_status_bar(
     div()
         .w_full()
         .h(px(36.0))
-        .px(px(16.0))
-        .bg(palette.surface_main)
+        .px(px(24.0))
+        .bg(palette.surface_card)
         .border_t_1()
         .border_color(palette.border_subtle)
         .flex()
@@ -170,7 +186,7 @@ pub fn render_status_bar(
         .justify_between()
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(10.5))
                 .text_color(palette.text_secondary)
                 .child(summary),
         )

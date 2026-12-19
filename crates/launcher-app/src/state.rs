@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 
+use gpui_kit::Hsla;
 use launcher_catalog::{InstalledState, ToolKind, ToolSpec, ToolStatus};
+
+use crate::theme::ThemePalette;
+use crate::widgets::ButtonKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolFilter {
@@ -56,7 +60,7 @@ impl SettingsSection {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolBadgeKind {
     UpToDate,
     UpdateAvailable,
@@ -75,6 +79,24 @@ impl ToolBadgeKind {
             Self::NotInstalled => "KURULU DEĞİL",
             Self::MissingPrereq => "ÖNKOŞUL EKSİK",
             Self::Error => "HATA",
+        }
+    }
+
+    pub fn color(self, palette: &ThemePalette) -> Hsla {
+        match self {
+            Self::UpToDate => palette.status_success,
+            Self::UpdateAvailable => palette.status_warning,
+            Self::Building => palette.accent_text,
+            Self::NotInstalled => palette.text_secondary,
+            Self::MissingPrereq | Self::Error => palette.status_error,
+        }
+    }
+
+    pub fn action_button_kind(self) -> ButtonKind {
+        match self {
+            Self::UpdateAvailable | Self::NotInstalled => ButtonKind::Solid,
+            Self::MissingPrereq | Self::Error => ButtonKind::DangerOutline,
+            Self::Building | Self::UpToDate => ButtonKind::Inset,
         }
     }
 }
@@ -172,6 +194,36 @@ impl ToolRuntime {
             ToolStatus::NotInstalled | ToolStatus::CheckFailed { .. } => "–".to_owned(),
         }
     }
+
+    pub fn card_commit_line(&self, spec: &ToolSpec) -> (String, bool) {
+        if self.building {
+            let target = match &self.status {
+                ToolStatus::UpdateAvailable { remote_sha, .. } => {
+                    format!("Hedef  ·  {}", short_sha(remote_sha))
+                }
+                _ => "İşlem sürüyor…".to_owned(),
+            };
+            return (target, true);
+        }
+        if self.missing_prereq.is_some() && !spec.requires().is_empty() {
+            return (format!("Gereksinim: {}", spec.requires().join(", ")), true);
+        }
+        match &self.status {
+            ToolStatus::UpToDate { commit_sha } => {
+                (format!("Mevcut  ·  {}", short_sha(commit_sha)), false)
+            }
+            ToolStatus::UpdateAvailable { remote_sha, .. } => {
+                (format!("Yeni  ·  {}", short_sha(remote_sha)), true)
+            }
+            ToolStatus::CheckFailed {
+                installed_sha: Some(sha),
+                ..
+            } => (format!("Mevcut  ·  {}", short_sha(sha)), false),
+            ToolStatus::NotInstalled | ToolStatus::CheckFailed { .. } => {
+                ("Kurulu değil".to_owned(), false)
+            }
+        }
+    }
 }
 
 pub fn short_sha(sha: &str) -> String {
@@ -186,33 +238,42 @@ pub fn tool_kind_label(kind: ToolKind) -> &'static str {
     }
 }
 
-pub fn tool_detail_line(spec: &ToolSpec) -> String {
-    match spec.kind() {
-        ToolKind::CargoBin => {
-            let binary = spec.binary().unwrap_or(spec.id());
-            if let Some(crate_path) = spec.crate_path() {
-                format!("{crate_path} → ~/.cargo/bin/{binary}")
-            } else if !spec.post_install().is_empty() {
-                format!("post: {}", spec.post_install().join(" "))
-            } else {
-                format!("binary: {binary}")
-            }
-        }
-        ToolKind::KnowledgeRepo => {
-            if let Some(sub) = spec.link_subpath() {
-                format!("bağlantı: {sub}/ → kb veri dizini")
-            } else {
-                "kb veri dizinine bağlanacak".to_owned()
-            }
-        }
-        ToolKind::ScriptTool => {
-            if spec.requires().is_empty() {
-                "script kurulumu".to_owned()
-            } else {
-                format!("gereksinim: {}", spec.requires().join(", "))
-            }
-        }
+pub fn tool_monogram(id: &str) -> &'static str {
+    match id {
+        "kb" => "KB",
+        "notion-page" => "NP",
+        "clean-skillcraft" => "CS",
+        "law-of-demeter" => "LD",
+        "coding-principles" => "CP",
+        "clean-software-concerns" => "SC",
+        "dsh-bridge" => "DB",
+        _ => "TL",
     }
+}
+
+pub fn tool_description(id: &str) -> &'static str {
+    match id {
+        "kb" => "Kişisel bilgi ve ilke bankası CLI aracı",
+        "notion-page" => "Notion uyumlu HTML sayfa üreticisi",
+        "clean-skillcraft" => "Beceri üreticisi ve 37 yerel beceri paketi",
+        "law-of-demeter" => "Bağımlılık zinciri ve yapı analizi CLI aracı",
+        "coding-principles" => "kb içine bağlanan yazılım ilkeleri deposu",
+        "clean-software-concerns" => "Temiz yazılım kaygıları Markdown bilgi deposu",
+        "dsh-bridge" => "DeepSeek Harness eklentisi ve dshctl köprüsü",
+        _ => "Yerel geliştirme aracı",
+    }
+}
+
+pub fn matches_search(spec: &ToolSpec, query: &str) -> bool {
+    let trimmed = query.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let desc = tool_description(spec.id()).to_ascii_lowercase();
+    spec.id().to_ascii_lowercase().contains(&trimmed)
+        || spec.name().to_ascii_lowercase().contains(&trimmed)
+        || spec.repo().to_ascii_lowercase().contains(&trimmed)
+        || desc.contains(&trimmed)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,8 +347,7 @@ pub fn compute_counts(
     };
 
     for spec in tools {
-        let rt = runtimes.get(spec.id());
-        if let Some(runtime) = rt {
+        if let Some(runtime) = runtimes.get(spec.id()) {
             if runtime.is_installed() {
                 counts.installed += 1;
             } else {
@@ -335,7 +395,10 @@ pub fn initial_runtimes(
 
 #[cfg(test)]
 mod tests {
-    use super::{ToolBadgeKind, ToolFilter, ToolRuntime, compute_counts, short_sha};
+    use super::{
+        ToolBadgeKind, ToolFilter, ToolRuntime, compute_counts, matches_search, short_sha,
+        tool_monogram,
+    };
     use launcher_catalog::{Catalog, ToolKind, ToolStatus};
     use std::collections::BTreeMap;
 
@@ -402,5 +465,17 @@ mod tests {
         assert_eq!(counts.updates, 2);
         assert_eq!(counts.building, 1);
         assert_eq!(counts.errors, 0);
+    }
+
+    #[test]
+    fn matches_search_and_monograms_for_known_tools() {
+        let catalog = Catalog::bundled().expect("bundled catalog");
+        let kb = catalog.find("kb").expect("kb exists");
+        assert_eq!(tool_monogram("kb"), "KB");
+        assert_eq!(tool_monogram("dsh-bridge"), "DB");
+        assert!(matches_search(kb, ""));
+        assert!(matches_search(kb, "bilgi"));
+        assert!(matches_search(kb, "KNOWLEDGE"));
+        assert!(!matches_search(kb, "notion"));
     }
 }

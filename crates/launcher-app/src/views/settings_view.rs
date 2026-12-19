@@ -8,7 +8,7 @@ use crate::app::LauncherApp;
 use crate::state::SettingsSection;
 use crate::theme::{AccentPreset, ThemePalette};
 use crate::widgets::{
-    ButtonKind, action_button, app_emblem, indeterminate_bar, industrial_switch, status_badge,
+    ButtonKind, action_button, indeterminate_bar, industrial_switch, status_badge,
 };
 
 pub fn render_settings_view(
@@ -16,62 +16,20 @@ pub fn render_settings_view(
     palette: &ThemePalette,
     cx: &mut Context<LauncherApp>,
 ) -> impl IntoElement {
-    let header = div()
-        .w_full()
-        .h(px(54.0))
-        .px(px(16.0))
-        .bg(palette.surface_main)
-        .border_b_1()
-        .border_color(palette.border_subtle)
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .child(action_button(
-                    "settings-back",
-                    "← Araçlar",
-                    ButtonKind::Outline,
-                    palette,
-                    {
-                        let entity = cx.entity().clone();
-                        move |_, cx| {
-                            entity.update(cx, |this, cx| this.close_settings(cx));
-                        }
-                    },
-                ))
-                .child(app_emblem(palette, 24.0))
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .child("dev-launcher / Ayarlar"),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(10.0))
-                .text_color(palette.text_secondary)
-                .child("DEĞİŞİKLİKLER ANINDA KAYDEDİLİR"),
-        );
-
     let mut sidebar = div()
-        .w(px(230.0))
+        .w(px(220.0))
         .h_full()
-        .bg(palette.surface_inner)
+        .bg(palette.surface_canvas)
         .border_r_1()
         .border_color(palette.border_subtle)
-        .p(px(16.0))
+        .p(px(18.0))
         .flex()
         .flex_col()
         .gap(px(4.0))
         .child(
             div()
                 .mb(px(8.0))
+                .px(px(10.0))
                 .text_size(px(10.0))
                 .text_color(palette.text_secondary)
                 .child("AYARLAR"),
@@ -89,21 +47,26 @@ pub fn render_settings_view(
                 .cursor_pointer()
                 .px(px(12.0))
                 .h(px(34.0))
-                .rounded(px(2.0))
+                .rounded(px(4.0))
                 .bg(if selected {
-                    palette.surface_hover
+                    palette.surface_card
                 } else {
-                    palette.surface_inner
+                    palette.surface_canvas
                 })
                 .border_1()
                 .border_color(if selected {
                     palette.border_subtle
                 } else {
-                    palette.surface_inner
+                    palette.surface_canvas
                 })
                 .flex()
                 .items_center()
                 .text_size(px(13.0))
+                .font_weight(if selected {
+                    gpui_kit::FontWeight::MEDIUM
+                } else {
+                    gpui_kit::FontWeight::NORMAL
+                })
                 .text_color(if selected {
                     palette.text_primary
                 } else {
@@ -121,41 +84,47 @@ pub fn render_settings_view(
         .flex_1()
         .h_full()
         .overflow_y_scroll()
-        .bg(palette.surface_main)
-        .p(px(28.0))
+        .bg(palette.surface_canvas)
+        .p(px(24.0))
         .flex()
         .flex_col()
-        .gap(px(24.0))
-        .child(render_appearance_section(app, palette, cx))
-        .child(section_divider(palette))
-        .child(render_sources_section(app, palette, cx))
-        .child(section_divider(palette))
-        .child(render_auto_update_section(app, palette, cx))
-        .child(section_divider(palette))
-        .child(render_prerequisites_section(app, palette, cx))
-        .child(section_divider(palette))
-        .child(render_about_section(app, palette));
+        .gap(px(16.0))
+        .child(settings_card(
+            palette,
+            render_appearance_section(app, palette, cx),
+        ))
+        .child(settings_card(
+            palette,
+            render_sources_section(app, palette, cx),
+        ))
+        .child(settings_card(
+            palette,
+            render_auto_update_section(app, palette, cx),
+        ))
+        .child(settings_card(
+            palette,
+            render_prerequisites_section(app, palette, cx),
+        ))
+        .child(settings_card(palette, render_about_section(app, palette)));
 
     div()
         .w_full()
         .h_full()
         .flex()
-        .flex_col()
-        .child(header)
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .flex_row()
-                .child(sidebar)
-                .child(content),
-        )
+        .flex_row()
+        .child(sidebar)
+        .child(content)
 }
 
-fn section_divider(palette: &ThemePalette) -> Div {
-    div().w_full().h(px(1.0)).bg(palette.border_subtle)
+fn settings_card(palette: &ThemePalette, body: Div) -> Div {
+    div()
+        .w_full()
+        .p(px(20.0))
+        .rounded(px(4.0))
+        .bg(palette.surface_card)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .child(body)
 }
 
 fn render_appearance_section(
@@ -173,8 +142,9 @@ fn render_appearance_section(
         .flex()
         .border_1()
         .border_color(palette.border_subtle)
-        .rounded(px(2.0))
-        .bg(palette.surface_inner);
+        .rounded(px(4.0))
+        .overflow_hidden()
+        .bg(palette.surface_inset);
 
     for (idx, (pref, label)) in modes.into_iter().enumerate() {
         let selected = pref == current_theme;
@@ -190,9 +160,14 @@ fn render_appearance_section(
             .bg(if selected {
                 palette.surface_hover
             } else {
-                palette.surface_inner
+                palette.surface_inset
             })
             .text_size(px(12.0))
+            .font_weight(if selected {
+                gpui_kit::FontWeight::SEMIBOLD
+            } else {
+                gpui_kit::FontWeight::NORMAL
+            })
             .text_color(if selected {
                 palette.text_primary
             } else {
@@ -218,8 +193,8 @@ fn render_appearance_section(
                 .cursor_pointer()
                 .px(px(12.0))
                 .h(px(38.0))
-                .rounded(px(2.0))
-                .bg(palette.surface_inner)
+                .rounded(px(4.0))
+                .bg(palette.surface_inset)
                 .border_1()
                 .border_color(if selected {
                     palette.accent_fill
@@ -236,7 +211,7 @@ fn render_appearance_section(
                     div()
                         .w(px(14.0))
                         .h(px(14.0))
-                        .rounded(px(1.0))
+                        .rounded(px(2.0))
                         .bg(rgb(preset.fill_hex())),
                 )
                 .child(
@@ -252,10 +227,10 @@ fn render_appearance_section(
     let preview = div()
         .w_full()
         .p(px(14.0))
-        .bg(palette.surface_inner)
+        .bg(palette.surface_inset)
         .border_1()
         .border_color(palette.border_subtle)
-        .rounded(px(2.0))
+        .rounded(px(4.0))
         .flex()
         .flex_wrap()
         .items_center()
@@ -293,7 +268,7 @@ fn render_appearance_section(
             div()
                 .px(px(14.0))
                 .h(px(30.0))
-                .rounded(px(2.0))
+                .rounded(px(4.0))
                 .bg(palette.accent_fill)
                 .text_size(px(12.0))
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
@@ -309,7 +284,7 @@ fn render_appearance_section(
         .gap(px(12.0))
         .child(
             div()
-                .text_size(px(18.0))
+                .text_size(px(17.0))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(palette.text_primary)
                 .child("Görünüm ve Vurgu Rengi"),
@@ -319,7 +294,7 @@ fn render_appearance_section(
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
                 .child(
-                    "Uygulama genelindeki vurgu rengi, odak çizgisi ve ilerleme çubuğu buradan tek yerden değiştirilir.",
+                    "Tüm uygulamadaki vurgu rengi, odak halkası ve ilerleme çubuğu buradan tek yerden değiştirilir.",
                 ),
         )
         .child(
@@ -346,16 +321,17 @@ fn render_appearance_section(
                 .child(
                     div()
                         .w(px(200.0))
-                        .bg(palette.surface_inner)
+                        .px(px(8.0))
+                        .bg(palette.surface_inset)
                         .border_1()
                         .border_color(palette.border_subtle)
-                        .rounded(px(2.0))
+                        .rounded(px(4.0))
                         .child(Input::new(app.hex_input()).appearance(false)),
                 )
                 .child(action_button(
                     "btn-apply-hex",
                     "Uygula",
-                    ButtonKind::Outline,
+                    ButtonKind::Inset,
                     palette,
                     move |window, cx| {
                         apply_entity.update(cx, |this, cx| this.apply_custom_hex(window, cx));
@@ -365,7 +341,7 @@ fn render_appearance_section(
                     div()
                         .text_size(px(12.0))
                         .text_color(palette.text_secondary)
-                        .child("Kontrast otomatik doğrulanır (hedef ≥ 4,5:1)."),
+                        .child("Küçük etiket kontrastı otomatik doğrulanır (hedef ≥ 4,5:1)."),
                 ),
         );
 
@@ -416,16 +392,17 @@ fn render_sources_section(
                 .child(
                     div()
                         .flex_1()
-                        .bg(palette.surface_inner)
+                        .px(px(8.0))
+                        .bg(palette.surface_inset)
                         .border_1()
                         .border_color(palette.border_subtle)
-                        .rounded(px(2.0))
+                        .rounded(px(4.0))
                         .child(Input::new(app.sources_input()).appearance(false)),
                 )
                 .child(action_button(
                     "btn-save-sources",
                     "Kaydet",
-                    ButtonKind::Outline,
+                    ButtonKind::Inset,
                     palette,
                     move |_, cx| {
                         e_save.update(cx, |this, cx| this.save_sources_override(cx));
@@ -459,8 +436,9 @@ fn render_auto_update_section(
         .flex()
         .border_1()
         .border_color(palette.border_subtle)
-        .rounded(px(2.0))
-        .bg(palette.surface_inner);
+        .rounded(px(4.0))
+        .overflow_hidden()
+        .bg(palette.surface_inset);
 
     for (idx, (minutes, label)) in intervals.into_iter().enumerate() {
         let selected = minutes == current_interval;
@@ -476,7 +454,7 @@ fn render_auto_update_section(
             .bg(if selected {
                 palette.surface_hover
             } else {
-                palette.surface_inner
+                palette.surface_inset
             })
             .text_size(px(12.0))
             .text_color(if selected {
@@ -574,17 +552,17 @@ fn render_prerequisites_section(
         let detail = if ok {
             status.version().unwrap_or("kurulu").to_owned()
         } else {
-            "PATH üzerinde yok".to_owned()
+            "PATH'te yok".to_owned()
         };
         row = row.child(
             div()
                 .flex_1()
                 .min_w(px(160.0))
                 .p(px(12.0))
-                .bg(palette.surface_inner)
+                .bg(palette.surface_inset)
                 .border_1()
                 .border_color(palette.border_subtle)
-                .rounded(px(2.0))
+                .rounded(px(4.0))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
@@ -634,7 +612,7 @@ fn render_prerequisites_section(
                 .child(action_button(
                     "btn-rescan-prereqs",
                     "Önkoşulları Tara",
-                    ButtonKind::Outline,
+                    ButtonKind::Inset,
                     palette,
                     move |_, cx| {
                         e_rescan.update(cx, |this, cx| this.rescan_prerequisites(cx));

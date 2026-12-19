@@ -7,8 +7,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, WindowAppearance,
-    actions, component::input::InputState, div,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    WindowAppearance, actions,
+    component::input::{InputEvent, InputState},
+    div,
 };
 use launcher_catalog::{
     Catalog, GitLsRemoteLookup, InstalledState, LauncherSettings, ThemePreference, ToolKind,
@@ -19,7 +21,7 @@ use launcher_platform::{LauncherPaths, PrerequisiteStatus, check_prerequisites};
 
 use crate::state::{
     ActiveScreen, LogEntry, LogLevel, SettingsSection, ToolBadgeKind, ToolFilter, ToolRuntime,
-    classify_log_line, compute_counts, initial_runtimes,
+    classify_log_line, compute_counts, initial_runtimes, matches_search,
 };
 use crate::theme::{
     AccentPreset, ThemePalette, apply_to_gpui_theme, format_hex_color, parse_hex_color,
@@ -27,12 +29,12 @@ use crate::theme::{
 use crate::views::{
     log_drawer::{render_log_drawer, render_status_bar},
     settings_view::render_settings_view,
-    toolbar::render_toolbar,
+    toolbar::{render_global_header, render_tools_subbar},
     tools_grid::render_tools_grid,
     tools_table::render_tools_table,
 };
 
-actions!(launcher_app, [DismissTopOverlay, QuitApp]);
+actions!(launcher_app, [DismissTopOverlay, FocusSearch, QuitApp]);
 
 const CORE_PREREQUISITES: &[&str] = &["git", "cargo", "node", "dsh"];
 const LOG_POLL_INTERVAL: Duration = Duration::from_millis(80);
@@ -41,6 +43,8 @@ const MAX_LOG_ENTRIES: usize = 500;
 pub fn bind_global_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", DismissTopOverlay, None),
+        KeyBinding::new("cmd-k", FocusSearch, None),
+        KeyBinding::new("ctrl-k", FocusSearch, None),
         KeyBinding::new("cmd-q", QuitApp, None),
         KeyBinding::new("ctrl-q", QuitApp, None),
     ]);
@@ -63,9 +67,11 @@ pub struct LauncherApp {
     checking: bool,
     last_check_label: String,
     cancel_flags: BTreeMap<String, Arc<AtomicBool>>,
+    search_input: Entity<InputState>,
     hex_input: Entity<InputState>,
     sources_input: Entity<InputState>,
     hex_error: Option<String>,
+    _search_subscription: Subscription,
     _timer_task: Option<Task<()>>,
 }
 
@@ -82,6 +88,12 @@ impl LauncherApp {
         let mut runtimes = initial_runtimes(catalog.tools(), &installed);
         apply_prereq_warnings(catalog.tools(), &prerequisites, &mut runtimes);
 
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Araç ara…"));
+        let search_subscription = cx.subscribe(&search_input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         let initial_hex = AccentPreset::from_key(settings.accent())
             .map(|preset| format_hex_color(preset.fill_hex()))
             .unwrap_or_else(|| settings.accent().to_owned());
@@ -116,9 +128,11 @@ impl LauncherApp {
             checking: false,
             last_check_label: "–".to_owned(),
             cancel_flags: BTreeMap::new(),
+            search_input,
             hex_input,
             sources_input,
             hex_error: None,
+            _search_subscription: search_subscription,
             _timer_task: None,
         };
 
@@ -143,6 +157,10 @@ impl LauncherApp {
         self.settings_section
     }
 
+    pub fn search_input(&self) -> &Entity<InputState> {
+        &self.search_input
+    }
+
     pub fn hex_input(&self) -> &Entity<InputState> {
         &self.hex_input
     }
@@ -153,14 +171,6 @@ impl LauncherApp {
 
     pub fn hex_error(&self) -> Option<&str> {
         self.hex_error.as_deref()
-    }
-
-    pub fn tool_index(&self, tool_id: &str) -> usize {
-        self.catalog
-            .tools()
-            .iter()
-            .position(|spec| spec.id() == tool_id)
-            .unwrap_or(0)
     }
 
     pub fn runtime_for(&self, tool_id: &str) -> &ToolRuntime {
@@ -182,9 +192,19 @@ impl LauncherApp {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_section(self.settings_section, window, cx);
+    }
+
+    pub fn open_settings_section(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let current_sources = self.paths.sources_dir().display().to_string();
         self.sources_input
             .update(cx, |input, cx| input.set_value(current_sources, window, cx));
+        self.settings_section = section;
         self.active_screen = ActiveScreen::Settings;
         self.hex_error = None;
         cx.notify();
@@ -586,12 +606,22 @@ impl LauncherApp {
     }
 
     fn handle_escape(&mut self, _: &DismissTopOverlay, _: &mut Window, cx: &mut Context<Self>) {
-        if self.active_screen == ActiveScreen::Settings {
-            self.close_settings(cx);
-        } else if self.log_open {
+        if self.log_open {
             self.log_open = false;
             cx.notify();
+        } else if self.active_screen == ActiveScreen::Settings {
+            self.close_settings(cx);
         }
+    }
+
+    fn handle_focus_search(
+        &mut self,
+        _: &FocusSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_input
+            .update(cx, |input, cx| input.focus(window, cx));
     }
 }
 
@@ -600,14 +630,17 @@ impl Render for LauncherApp {
         let system_dark = is_system_dark(window);
         let palette =
             ThemePalette::resolve(self.settings.theme(), self.settings.accent(), system_dark);
+        let counts = compute_counts(self.catalog.tools(), &self.runtimes);
 
-        let content = match self.active_screen {
-            ActiveScreen::Settings => div()
-                .w_full()
-                .h_full()
-                .child(render_settings_view(self, &palette, cx)),
+        let header = render_global_header(self, self.active_screen, self.log_open, &palette, cx);
+
+        let mut body = div().flex_1().min_h_0().w_full().flex().flex_col();
+        match self.active_screen {
+            ActiveScreen::Settings => {
+                body = body.child(render_settings_view(self, &palette, cx));
+            }
             ActiveScreen::Tools => {
-                let counts = compute_counts(self.catalog.tools(), &self.runtimes);
+                let query = self.search_input.read(cx).value().to_string();
                 let visible_tools: Vec<ToolSpec> = self
                     .catalog
                     .tools()
@@ -615,20 +648,15 @@ impl Render for LauncherApp {
                     .filter(|spec| {
                         self.runtime_for(spec.id())
                             .matches_filter(self.active_filter)
+                            && matches_search(spec, &query)
                     })
                     .cloned()
                     .collect();
 
                 let viewport_width: f32 = window.viewport_size().width.into();
-                let columns = if viewport_width >= 1040.0 {
-                    3
-                } else if viewport_width >= 680.0 {
-                    2
-                } else {
-                    1
-                };
+                let columns = if viewport_width >= 860.0 { 2 } else { 1 };
 
-                let main_body = match self.settings.view_mode() {
+                let main_list = match self.settings.view_mode() {
                     ViewMode::Grid => div().w_full().child(render_tools_grid(
                         &visible_tools,
                         self,
@@ -643,12 +671,8 @@ impl Render for LauncherApp {
                     }
                 };
 
-                let mut root = div()
-                    .w_full()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(render_toolbar(
+                body = body
+                    .child(render_tools_subbar(
                         counts,
                         self.active_filter,
                         self.settings.view_mode(),
@@ -663,41 +687,44 @@ impl Render for LauncherApp {
                             .min_h_0()
                             .w_full()
                             .overflow_y_scroll()
-                            .child(main_body),
+                            .child(main_list),
                     );
-
-                if self.log_open {
-                    let selected_building = self
-                        .selected_log_tool
-                        .as_deref()
-                        .is_some_and(|id| self.runtime_for(id).building);
-                    root = root.child(render_log_drawer(
-                        &self.logs,
-                        self.selected_log_tool.as_deref(),
-                        selected_building,
-                        &palette,
-                        cx,
-                    ));
-                }
-
-                root.child(render_status_bar(
-                    &self.last_check_label,
-                    counts,
-                    self.log_open,
-                    &palette,
-                    cx,
-                ))
             }
-        };
+        }
+
+        if self.log_open {
+            let selected_building = self
+                .selected_log_tool
+                .as_deref()
+                .is_some_and(|id| self.runtime_for(id).building);
+            body = body.child(render_log_drawer(
+                &self.logs,
+                self.selected_log_tool.as_deref(),
+                selected_building,
+                &palette,
+                cx,
+            ));
+        }
 
         div()
             .id("launcher-root")
             .w_full()
             .h_full()
-            .bg(palette.surface_main)
+            .bg(palette.surface_canvas)
             .text_color(palette.text_primary)
+            .flex()
+            .flex_col()
             .on_action(cx.listener(Self::handle_escape))
-            .child(content)
+            .on_action(cx.listener(Self::handle_focus_search))
+            .child(header)
+            .child(body)
+            .child(render_status_bar(
+                &self.last_check_label,
+                counts,
+                self.log_open,
+                &palette,
+                cx,
+            ))
     }
 }
 
