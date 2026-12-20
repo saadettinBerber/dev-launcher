@@ -27,6 +27,13 @@ static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
     ))
 });
 
+static APP_ICON_SMALL: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../assets/app-icon-64.png").to_vec(),
+    ))
+});
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
     Solid,
@@ -41,21 +48,17 @@ fn icon_corner_radius(size: f32) -> f32 {
     (size * 0.22).round().max(6.0)
 }
 
-pub fn app_emblem(palette: &ThemePalette, size: f32) -> Div {
+pub fn app_emblem(size: f32) -> Div {
+    let icon = if size <= 36.0 {
+        APP_ICON_SMALL.clone()
+    } else {
+        APP_ICON.clone()
+    };
     div()
         .w(px(size))
         .h(px(size))
         .flex_shrink_0()
-        .rounded(px(icon_corner_radius(size)))
-        .overflow_hidden()
-        .border_1()
-        .border_color(palette.border_subtle)
-        .child(
-            img(APP_ICON.clone())
-                .w_full()
-                .h_full()
-                .object_fit(ObjectFit::Cover),
-        )
+        .child(img(icon).w_full().h_full().object_fit(ObjectFit::Contain))
 }
 
 pub fn tool_icon_badge(

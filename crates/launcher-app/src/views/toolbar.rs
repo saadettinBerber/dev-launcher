@@ -270,7 +270,7 @@ pub fn render_global_header(
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(app_emblem(palette, 26.0))
+                .child(app_emblem(32.0))
                 .child(
                     div()
                         .text_size(px(14.0))

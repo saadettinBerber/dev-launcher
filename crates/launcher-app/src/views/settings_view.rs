@@ -937,7 +937,7 @@ fn render_about_header(
         .flex()
         .items_center()
         .gap(px(12.0))
-        .child(app_emblem(palette, 48.0))
+        .child(app_emblem(64.0))
         .child(title_col);
     div()
         .flex()
