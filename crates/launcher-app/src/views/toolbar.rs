@@ -1,6 +1,11 @@
+#[cfg(target_os = "linux")]
+use gpui_kit::Subscription;
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    component::input::Input, div, px,
+    App, Context, Decorations, ElementId, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Window, WindowButton,
+    WindowButtonLayout, WindowControlArea, WindowControls,
+    component::{Icon, IconName, InteractiveElementExt as _, Sizable, input::Input},
+    div, px,
 };
 use launcher_catalog::ViewMode;
 
@@ -9,13 +14,48 @@ use crate::state::{ActiveScreen, FilterCounts, SettingsSection, ToolFilter};
 use crate::theme::ThemePalette;
 use crate::widgets::{ButtonKind, action_button, app_emblem};
 
+const HEADER_HEIGHT: f32 = 54.0;
+const WINDOW_CONTROL_SIZE: f32 = 30.0;
+const WINDOW_CONTROLS_REST_OPACITY: f32 = 0.35;
+
+struct HeaderWindowState {
+    should_move: bool,
+    hovered: bool,
+    #[cfg(target_os = "linux")]
+    _button_layout_subscription: Subscription,
+}
+
+impl Render for HeaderWindowState {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 pub fn render_global_header(
     app: &LauncherApp,
     active_screen: ActiveScreen,
     log_open: bool,
     palette: &ThemePalette,
+    window: &mut Window,
     cx: &mut Context<LauncherApp>,
 ) -> impl IntoElement + use<> {
+    let custom_titlebar = !cfg!(target_os = "macos");
+    let is_linux = cfg!(target_os = "linux");
+    let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
+    let show_window_controls = custom_titlebar && (!is_linux || is_client_decorated);
+    let header_state = window.use_state(cx, |_window, _state_cx| HeaderWindowState {
+        should_move: false,
+        hovered: false,
+        #[cfg(target_os = "linux")]
+        _button_layout_subscription: _state_cx
+            .observe_button_layout_changed(_window, |_, _, cx| cx.notify()),
+    });
+    let header_hovered = header_state.read(cx).hovered;
+    let button_layout = resolve_window_button_layout(cx);
+    let supported_controls = window.window_controls();
+    let is_maximized = window.is_maximized();
+    let left_controls = filter_supported_buttons(button_layout.left, supported_controls);
+    let right_controls = filter_supported_buttons(button_layout.right, supported_controls);
     let total_prereqs = app.prerequisites().len();
     let ready_prereqs = app
         .prerequisites()
@@ -76,7 +116,7 @@ pub fn render_global_header(
     let mut search_bar = div()
         .flex_1()
         .max_w(px(420.0))
-        .min_w(px(180.0))
+        .min_w(px(120.0))
         .h(px(34.0))
         .px(px(12.0))
         .rounded(px(4.0))
@@ -90,6 +130,7 @@ pub fn render_global_header(
         .flex()
         .items_center()
         .gap(px(8.0))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .child(
             div()
                 .flex_1()
@@ -164,6 +205,7 @@ pub fn render_global_header(
             let hover_bg = palette.surface_hover;
             move |style| style.bg(hover_bg)
         })
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
             e_prereqs.update(cx, |this, cx| {
                 this.open_settings_section(SettingsSection::Prerequisites, window, cx);
@@ -178,23 +220,72 @@ pub fn render_global_header(
         ButtonKind::Inset
     };
 
-    let mut right_actions = div().flex().items_center().gap(px(10.0));
+    let mut right_actions = div().flex().flex_shrink_0().items_center().gap(px(10.0));
     if let Some(label) = app.self_update_state().header_pill_label() {
         right_actions = right_actions.child(self_update_pill(label, palette, cx));
     }
-    right_actions = right_actions.child(prereq_button).child(action_button(
-        "header-live-log",
-        "Canlı Log",
-        log_kind,
-        palette,
-        move |_, cx| {
-            e_log.update(cx, |this, cx| this.toggle_log_drawer(cx));
-        },
-    ));
+    right_actions = right_actions.child(prereq_button).child(
+        div()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(action_button(
+                "header-live-log",
+                "Canlı Log",
+                log_kind,
+                palette,
+                move |_, cx| {
+                    e_log.update(cx, |this, cx| this.toggle_log_drawer(cx));
+                },
+            )),
+    );
+    if show_window_controls && !right_controls.is_empty() {
+        right_actions = right_actions.child(render_window_controls(
+            "window-controls-end",
+            &right_controls,
+            is_maximized,
+            header_hovered,
+            true,
+            palette,
+        ));
+    }
 
-    div()
+    let mut left_group = div()
+        .h_full()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(20.0));
+    if show_window_controls && is_linux && !left_controls.is_empty() {
+        left_group = left_group.child(render_window_controls(
+            "window-controls-start",
+            &left_controls,
+            is_maximized,
+            header_hovered,
+            false,
+            palette,
+        ));
+    }
+    left_group = left_group
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(app_emblem(palette, 26.0))
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .whitespace_nowrap()
+                        .child("dev-launcher"),
+                ),
+        )
+        .child(tabs);
+
+    let mut header = div()
+        .id("global-header")
         .w_full()
-        .h(px(54.0))
+        .h(px(HEADER_HEIGHT))
         .px(px(20.0))
         .bg(palette.surface_card)
         .border_b_1()
@@ -203,31 +294,239 @@ pub fn render_global_header(
         .items_center()
         .justify_between()
         .gap(px(16.0))
-        .child(
-            div()
-                .h_full()
-                .flex()
-                .items_center()
-                .gap(px(20.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(app_emblem(palette, 26.0))
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(palette.text_primary)
-                                .whitespace_nowrap()
-                                .child("dev-launcher"),
-                        ),
-                )
-                .child(tabs),
-        )
+        .on_hover(
+            window.listener_for(&header_state, |state, hovered: &bool, _, cx| {
+                if state.hovered != *hovered {
+                    state.hovered = *hovered;
+                    cx.notify();
+                }
+            }),
+        );
+
+    if custom_titlebar {
+        header = header
+            .window_control_area(WindowControlArea::Drag)
+            .on_double_click(|_, window, _| window.zoom_window())
+            .on_mouse_down_out(window.listener_for(&header_state, |state, _, _, _| {
+                state.should_move = false;
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                window.listener_for(&header_state, |state, _, window, _| {
+                    state.should_move = !window.default_prevented();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                window.listener_for(&header_state, |state, _, _, _| {
+                    state.should_move = false;
+                }),
+            )
+            .on_mouse_move(window.listener_for(
+                &header_state,
+                |state, event: &gpui_kit::MouseMoveEvent, window, cx| {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        state.should_move = false;
+                        return;
+                    }
+                    if state.should_move {
+                        state.should_move = false;
+                        cx.stop_active_drag(window);
+                        window.start_window_move();
+                    }
+                },
+            ));
+    }
+
+    if is_linux && is_client_decorated {
+        header = header.on_mouse_down(MouseButton::Right, |ev, window, _| {
+            window.show_window_menu(ev.position);
+        });
+    }
+
+    header
+        .child(left_group)
         .child(search_box)
         .child(right_actions)
+}
+
+fn resolve_window_button_layout(_cx: &App) -> WindowButtonLayout {
+    #[cfg(target_os = "linux")]
+    {
+        _cx.button_layout()
+            .unwrap_or_else(WindowButtonLayout::linux_default)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        WindowButtonLayout {
+            left: [None; gpui_kit::MAX_BUTTONS_PER_SIDE],
+            right: [
+                Some(WindowButton::Minimize),
+                Some(WindowButton::Maximize),
+                Some(WindowButton::Close),
+            ],
+        }
+    }
+}
+
+fn filter_supported_buttons(
+    buttons: [Option<WindowButton>; gpui_kit::MAX_BUTTONS_PER_SIDE],
+    supported: WindowControls,
+) -> Vec<WindowButton> {
+    buttons
+        .into_iter()
+        .flatten()
+        .filter(|button| match button {
+            WindowButton::Minimize => supported.minimize,
+            WindowButton::Maximize => supported.maximize,
+            WindowButton::Close => true,
+        })
+        .collect()
+}
+
+fn render_window_controls(
+    id: &'static str,
+    buttons: &[WindowButton],
+    is_maximized: bool,
+    header_hovered: bool,
+    leading_divider: bool,
+    palette: &ThemePalette,
+) -> impl IntoElement + use<> {
+    let mut strip = div()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(if header_hovered {
+            palette.border_subtle
+        } else {
+            palette.surface_card
+        })
+        .bg(if header_hovered {
+            palette.surface_inset
+        } else {
+            palette.surface_card
+        })
+        .opacity(if header_hovered {
+            1.0
+        } else {
+            WINDOW_CONTROLS_REST_OPACITY
+        });
+
+    for button in buttons {
+        strip = strip.child(render_window_control_button(*button, is_maximized, palette));
+    }
+
+    let mut wrapper = div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(10.0))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        });
+
+    let divider = div()
+        .w(px(1.0))
+        .h(px(20.0))
+        .bg(palette.border_subtle)
+        .flex_shrink_0();
+
+    if leading_divider {
+        wrapper = wrapper.child(divider).child(strip);
+    } else {
+        wrapper = wrapper.child(strip).child(divider);
+    }
+
+    wrapper
+}
+
+fn render_window_control_button(
+    button: WindowButton,
+    is_maximized: bool,
+    palette: &ThemePalette,
+) -> impl IntoElement + use<> {
+    let (id, icon_name, control_area, is_close) = match button {
+        WindowButton::Minimize => (
+            "win-ctrl-minimize",
+            IconName::WindowMinimize,
+            WindowControlArea::Min,
+            false,
+        ),
+        WindowButton::Maximize if is_maximized => (
+            "win-ctrl-restore",
+            IconName::WindowRestore,
+            WindowControlArea::Max,
+            false,
+        ),
+        WindowButton::Maximize => (
+            "win-ctrl-maximize",
+            IconName::WindowMaximize,
+            WindowControlArea::Max,
+            false,
+        ),
+        WindowButton::Close => (
+            "win-ctrl-close",
+            IconName::WindowClose,
+            WindowControlArea::Close,
+            true,
+        ),
+    };
+
+    let hover_bg = if is_close {
+        palette.status_error
+    } else {
+        palette.surface_hover
+    };
+    let hover_fg = if is_close {
+        palette.btn_primary_fg
+    } else {
+        palette.text_primary
+    };
+
+    let mut btn = div()
+        .id(ElementId::Name(id.into()))
+        .cursor_pointer()
+        .w(px(WINDOW_CONTROL_SIZE))
+        .h(px(WINDOW_CONTROL_SIZE))
+        .rounded(px(3.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(palette.text_secondary)
+        .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+        .child(Icon::new(icon_name).small());
+
+    if cfg!(target_os = "windows") {
+        btn = btn.window_control_area(control_area);
+    } else {
+        btn = btn
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                match button {
+                    WindowButton::Minimize => window.minimize_window(),
+                    WindowButton::Maximize => window.zoom_window(),
+                    WindowButton::Close => {
+                        if cx.windows().len() <= 1 {
+                            cx.quit();
+                        } else {
+                            window.remove_window();
+                        }
+                    }
+                }
+            });
+    }
+
+    btn
 }
 
 fn self_update_pill(
@@ -259,6 +558,7 @@ fn self_update_pill(
         .text_color(palette.text_primary)
         .whitespace_nowrap()
         .hover(move |style| style.bg(hover_bg))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
             e_about.update(cx, |this, cx| {
                 this.open_settings_section(SettingsSection::About, window, cx)
@@ -311,6 +611,7 @@ where
             let hover_bg = palette.surface_hover;
             move |style| style.bg(hover_bg)
         })
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(label)
 }
@@ -496,4 +797,44 @@ pub fn render_tools_subbar(
                 ))
                 .child(mode_switch),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_supported_buttons;
+    use gpui_kit::{WindowButton, WindowControls};
+
+    #[test]
+    fn filters_window_controls_by_compositor_capabilities() {
+        let buttons = [
+            Some(WindowButton::Minimize),
+            Some(WindowButton::Maximize),
+            Some(WindowButton::Close),
+        ];
+        let tiling = WindowControls {
+            fullscreen: true,
+            maximize: false,
+            minimize: false,
+            window_menu: true,
+        };
+        let full = WindowControls {
+            fullscreen: true,
+            maximize: true,
+            minimize: true,
+            window_menu: true,
+        };
+
+        assert_eq!(
+            filter_supported_buttons(buttons, tiling),
+            vec![WindowButton::Close]
+        );
+        assert_eq!(
+            filter_supported_buttons(buttons, full),
+            vec![
+                WindowButton::Minimize,
+                WindowButton::Maximize,
+                WindowButton::Close
+            ]
+        );
+    }
 }

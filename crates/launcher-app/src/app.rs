@@ -2105,7 +2105,14 @@ impl Render for LauncherApp {
         );
         let counts = compute_counts(self.workspace.catalog().tools(), &self.runtimes);
 
-        let header = render_global_header(self, self.active_screen, self.log_open, &palette, cx);
+        let header = render_global_header(
+            self,
+            self.active_screen,
+            self.log_open,
+            &palette,
+            window,
+            cx,
+        );
 
         let mut body = div()
             .flex_1()

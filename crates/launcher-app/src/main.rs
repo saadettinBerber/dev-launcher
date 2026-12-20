@@ -8,8 +8,13 @@ mod theme;
 mod views;
 mod widgets;
 
-use gpui_kit::{App, AppContext, Bounds, Size, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    App, AppContext, Bounds, Size, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
+    px, size,
+};
 
+const APP_ID: &str = "launcher-app";
+const APP_TITLE: &str = "Dev Launcher";
 const INITIAL_WINDOW_WIDTH: f32 = 1240.0;
 const INITIAL_WINDOW_HEIGHT: f32 = 820.0;
 const MIN_WINDOW_WIDTH: f32 = 760.0;
@@ -77,23 +82,32 @@ fn open_main_window(cx: &mut App) {
 }
 
 fn build_window_options(bounds: Bounds<gpui_kit::Pixels>) -> WindowOptions {
+    let custom_titlebar = !cfg!(target_os = "macos");
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(Size {
             width: px(MIN_WINDOW_WIDTH),
             height: px(MIN_WINDOW_HEIGHT),
         }),
+        titlebar: Some(TitlebarOptions {
+            title: Some(APP_TITLE.into()),
+            appears_transparent: custom_titlebar,
+            traffic_light_position: None,
+        }),
+        app_id: Some(APP_ID.to_owned()),
+        app_owns_titlebar_drag: custom_titlebar,
+        window_decorations: custom_titlebar.then_some(WindowDecorations::Client),
         ..Default::default()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Bounds, WindowBounds, point, px, size};
+    use gpui_kit::{Bounds, WindowBounds, WindowDecorations, point, px, size};
 
     use super::{
-        INITIAL_WINDOW_HEIGHT, INITIAL_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
-        ReopenAction, build_window_options, decide_reopen_action,
+        APP_ID, APP_TITLE, INITIAL_WINDOW_HEIGHT, INITIAL_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
+        MIN_WINDOW_WIDTH, ReopenAction, build_window_options, decide_reopen_action,
     };
 
     #[test]
@@ -124,5 +138,17 @@ mod tests {
         assert_eq!(min_size.height, px(MIN_WINDOW_HEIGHT));
         assert!(bounds.size.width >= min_size.width);
         assert!(bounds.size.height >= min_size.height);
+        assert_eq!(options.app_id.as_deref(), Some(APP_ID));
+        let titlebar = options.titlebar.expect("titlebar metadata must be set");
+        assert_eq!(titlebar.title.as_deref(), Some(APP_TITLE));
+        if cfg!(target_os = "macos") {
+            assert!(!titlebar.appears_transparent);
+            assert!(!options.app_owns_titlebar_drag);
+            assert_eq!(options.window_decorations, None);
+        } else {
+            assert!(titlebar.appears_transparent);
+            assert!(options.app_owns_titlebar_drag);
+            assert_eq!(options.window_decorations, Some(WindowDecorations::Client));
+        }
     }
 }
