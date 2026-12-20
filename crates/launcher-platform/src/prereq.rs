@@ -153,10 +153,7 @@ pub(crate) fn default_search_dirs() -> Vec<PathBuf> {
     let mut result = env_path_dirs();
 
     if let Some(home) = dirs::home_dir() {
-        result.push(home.join(".cargo").join("bin"));
-        if !cfg!(target_os = "windows") {
-            result.push(home.join(".local").join("bin"));
-        }
+        result.extend(extra_search_dirs_for_home(&home, TargetOs::current()));
     }
 
     if cfg!(target_os = "macos") {
@@ -167,9 +164,108 @@ pub(crate) fn default_search_dirs() -> Vec<PathBuf> {
     result
 }
 
+fn extra_search_dirs_for_home(home: &Path, os: TargetOs) -> Vec<PathBuf> {
+    let mut dirs = vec![home.join(".cargo").join("bin")];
+
+    if os == TargetOs::Windows {
+        for candidate in [
+            home.join("AppData").join("Roaming").join("npm"),
+            home.join(".volta").join("bin"),
+            home.join(".bun").join("bin"),
+        ] {
+            if candidate.is_dir() {
+                dirs.push(candidate);
+            }
+        }
+        return dirs;
+    }
+
+    dirs.push(home.join(".local").join("bin"));
+    dirs.extend(nvm_node_bin_dirs(home));
+
+    for candidate in [
+        home.join("bin"),
+        home.join(".volta").join("bin"),
+        home.join(".fnm").join("current").join("bin"),
+        home.join(".local")
+            .join("share")
+            .join("fnm")
+            .join("current")
+            .join("bin"),
+        home.join(".bun").join("bin"),
+        home.join(".npm-global").join("bin"),
+        home.join(".local").join("share").join("mise").join("shims"),
+        home.join(".asdf").join("shims"),
+    ] {
+        if candidate.is_dir() {
+            dirs.push(candidate);
+        }
+    }
+
+    dirs
+}
+
+fn nvm_node_bin_dirs(home: &Path) -> Vec<PathBuf> {
+    let node_root = home.join(".nvm").join("versions").join("node");
+    let Ok(entries) = std::fs::read_dir(&node_root) else {
+        return Vec::new();
+    };
+
+    let mut versions: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_owned();
+            let bin = entry.path().join("bin");
+            bin.is_dir().then_some((name, bin))
+        })
+        .collect();
+
+    versions.sort_by(|(a_name, _), (b_name, _)| {
+        parse_nvm_version(b_name)
+            .cmp(&parse_nvm_version(a_name))
+            .then_with(|| b_name.cmp(a_name))
+    });
+
+    if let Some(default_name) = read_nvm_default_alias(home) {
+        let normalized_default = default_name.strip_prefix('v').unwrap_or(&default_name);
+        if let Some(idx) = versions
+            .iter()
+            .position(|(name, _)| name.strip_prefix('v').unwrap_or(name) == normalized_default)
+        {
+            let preferred = versions.remove(idx);
+            versions.insert(0, preferred);
+        }
+    }
+
+    versions.into_iter().map(|(_, bin)| bin).collect()
+}
+
+fn parse_nvm_version(dir_name: &str) -> (u64, u64, u64) {
+    let core = dir_name.strip_prefix('v').unwrap_or(dir_name);
+    let mut parts = core.split('.').map(|part| part.parse::<u64>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn read_nvm_default_alias(home: &Path) -> Option<String> {
+    let alias_path = home.join(".nvm").join("alias").join("default");
+    let raw = std::fs::read_to_string(alias_path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{find_executable_in_dirs, missing_prerequisites, parse_version_token};
+    use super::{
+        extra_search_dirs_for_home, find_executable_in_dirs, missing_prerequisites,
+        parse_version_token,
+    };
     use crate::paths::TargetOs;
     use crate::test_support::TempDir;
     use std::fs;
@@ -243,5 +339,70 @@ mod tests {
             vec!["node", "dsh"]
         );
         assert!(missing_prerequisites(&statuses, &["git"]).is_empty());
+    }
+
+    #[test]
+    fn discovers_nvm_versions_sorted_newest_first_and_honors_explicit_default_alias() {
+        let home = TempDir::new("prereq-nvm");
+        for ver in ["v9.11.2", "v18.19.0", "v22.20.0"] {
+            fs::create_dir_all(home.0.join(".nvm/versions/node").join(ver).join("bin"))
+                .expect("create nvm bin");
+        }
+        let dsh_path = home.0.join(".nvm/versions/node/v22.20.0/bin/dsh");
+        fs::write(&dsh_path, b"stub").expect("write dsh stub");
+
+        let dirs = extra_search_dirs_for_home(&home.0, TargetOs::Linux);
+        let v22 = home.0.join(".nvm/versions/node/v22.20.0/bin");
+        let v18 = home.0.join(".nvm/versions/node/v18.19.0/bin");
+        let v9 = home.0.join(".nvm/versions/node/v9.11.2/bin");
+
+        let i22 = dirs.iter().position(|d| d == &v22).expect("v22 present");
+        let i18 = dirs.iter().position(|d| d == &v18).expect("v18 present");
+        let i9 = dirs.iter().position(|d| d == &v9).expect("v9 present");
+        assert!(i22 < i18 && i18 < i9, "expected numeric descending order");
+        assert_eq!(
+            find_executable_in_dirs("dsh", &dirs, TargetOs::Linux),
+            Some(dsh_path)
+        );
+
+        let alias_dir = home.0.join(".nvm/alias");
+        fs::create_dir_all(&alias_dir).expect("create alias dir");
+        fs::write(alias_dir.join("default"), "18.19.0\n").expect("write default alias");
+
+        let with_alias = extra_search_dirs_for_home(&home.0, TargetOs::Linux);
+        let a18 = with_alias
+            .iter()
+            .position(|d| d == &v18)
+            .expect("v18 present");
+        let a22 = with_alias
+            .iter()
+            .position(|d| d == &v22)
+            .expect("v22 present");
+        assert!(a18 < a22, "explicit default alias should come first");
+    }
+
+    #[test]
+    fn includes_only_existing_version_manager_dirs() {
+        let home = TempDir::new("prereq-vm-dirs");
+        let volta = home.0.join(".volta/bin");
+        let bun = home.0.join(".bun/bin");
+        let mise = home.0.join(".local/share/mise/shims");
+        fs::create_dir_all(&volta).expect("create volta");
+        fs::create_dir_all(&bun).expect("create bun");
+
+        let dirs = extra_search_dirs_for_home(&home.0, TargetOs::Linux);
+        assert!(dirs.contains(&home.0.join(".cargo/bin")));
+        assert!(dirs.contains(&home.0.join(".local/bin")));
+        assert!(dirs.contains(&volta));
+        assert!(dirs.contains(&bun));
+        assert!(!dirs.contains(&mise));
+
+        let win_npm = home.0.join("AppData/Roaming/npm");
+        fs::create_dir_all(&win_npm).expect("create win npm");
+        let win_dirs = extra_search_dirs_for_home(&home.0, TargetOs::Windows);
+        assert!(win_dirs.contains(&win_npm));
+        assert!(win_dirs.contains(&volta));
+        assert!(win_dirs.contains(&bun));
+        assert!(!win_dirs.contains(&home.0.join(".local/bin")));
     }
 }
