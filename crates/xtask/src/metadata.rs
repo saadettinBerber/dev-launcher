@@ -3,11 +3,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "Dev Launcher";
+pub const APP_SLUG: &str = "dev-launcher";
+pub const APP_DESCRIPTION: &str = "Desktop launcher for managing developer tools and repositories";
+pub const APP_MAINTAINER: &str = "Saadettin Berber <saadettinberber@users.noreply.github.com>";
+pub const APP_PUBLISHER: &str = "Saadettin Berber";
+pub const APP_HOMEPAGE: &str = "https://github.com/saadettinBerber/dev-launcher";
 pub const BUNDLE_NAME: &str = "Dev Launcher.app";
+#[cfg(any(target_os = "macos", test))]
 pub const BUNDLE_ID: &str = "com.saadettinberber.dev-launcher";
 pub const APP_BINARY: &str = "launcher-app";
 pub const CLI_BINARY: &str = "dev-launcher-cli";
-pub const ICON_REL_PATH: &str = "crates/launcher-app/assets/app-icon.jpg";
+pub const ICON_PNG_128_REL_PATH: &str = "crates/launcher-app/assets/app-icon-128.png";
+pub const ICON_PNG_256_REL_PATH: &str = "crates/launcher-app/assets/app-icon-256.png";
+pub const ICON_PNG_512_REL_PATH: &str = "crates/launcher-app/assets/app-icon.png";
+pub const ICON_ICO_REL_PATH: &str = "crates/launcher-app/assets/app-icon.ico";
+#[cfg(any(target_os = "macos", test))]
 pub const MIN_MACOS_VERSION: &str = "12.0";
 
 pub fn repo_root() -> Result<PathBuf, String> {
@@ -137,6 +147,53 @@ pub fn binary_filename(base: &str, target: &str) -> String {
     }
 }
 
+pub fn deb_arch_for_target(target: &str) -> Result<&'static str, String> {
+    if target.starts_with("x86_64-") {
+        Ok("amd64")
+    } else if target.starts_with("aarch64-") {
+        Ok("arm64")
+    } else {
+        Err(format!(
+            "Unsupported target architecture for .deb package: {target}"
+        ))
+    }
+}
+
+pub fn appimage_arch_for_target(target: &str) -> Result<&'static str, String> {
+    if target.starts_with("x86_64-") {
+        Ok("x86_64")
+    } else if target.starts_with("aarch64-") {
+        Ok("aarch64")
+    } else {
+        Err(format!(
+            "Unsupported target architecture for .AppImage package: {target}"
+        ))
+    }
+}
+
+pub fn windows_arch_for_target(target: &str) -> Result<&'static str, String> {
+    if target.starts_with("x86_64-") {
+        Ok("x86_64")
+    } else if target.starts_with("aarch64-") {
+        Ok("arm64")
+    } else {
+        Err(format!(
+            "Unsupported target architecture for Windows installer: {target}"
+        ))
+    }
+}
+
+pub fn find_program_in_path(program: &str) -> Option<PathBuf> {
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(program);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 pub fn release_dir_for(repo_root: &Path, target: Option<&str>) -> PathBuf {
     match target {
         Some(triple) => repo_root.join("target").join(triple).join("release"),
@@ -256,6 +313,36 @@ edition = "2024"
             Ok("x86_64-pc-windows-msvc")
         );
         assert!(target_triple_for("freebsd", "x86_64").is_err());
+    }
+
+    #[test]
+    fn maps_target_architectures_for_native_installers() {
+        assert_eq!(deb_arch_for_target("x86_64-unknown-linux-gnu"), Ok("amd64"));
+        assert_eq!(
+            deb_arch_for_target("aarch64-unknown-linux-gnu"),
+            Ok("arm64")
+        );
+        assert!(deb_arch_for_target("riscv64gc-unknown-linux-gnu").is_err());
+
+        assert_eq!(
+            appimage_arch_for_target("x86_64-unknown-linux-gnu"),
+            Ok("x86_64")
+        );
+        assert_eq!(
+            appimage_arch_for_target("aarch64-unknown-linux-gnu"),
+            Ok("aarch64")
+        );
+        assert!(appimage_arch_for_target("riscv64gc-unknown-linux-gnu").is_err());
+
+        assert_eq!(
+            windows_arch_for_target("x86_64-pc-windows-msvc"),
+            Ok("x86_64")
+        );
+        assert_eq!(
+            windows_arch_for_target("aarch64-pc-windows-msvc"),
+            Ok("arm64")
+        );
+        assert!(windows_arch_for_target("i686-pc-windows-msvc").is_err());
     }
 
     #[test]

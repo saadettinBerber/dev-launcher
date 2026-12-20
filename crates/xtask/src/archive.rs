@@ -68,16 +68,30 @@ pub fn write_tar_gz_dir(
 
 pub fn write_zip_single_file(src: &Path, entry_name: &str, dest: &Path) -> Result<(), String> {
     let bytes = read_file_bytes(src)?;
+    let entry = ArchiveEntry {
+        name: entry_name,
+        bytes: &bytes,
+        mode: 0o644,
+    };
+    write_zip_bytes(&[entry], dest)
+}
+
+pub fn write_zip_bytes(entries: &[ArchiveEntry<'_>], dest: &Path) -> Result<(), String> {
     let file = create_output_file(dest)?;
     let mut writer = ZipWriter::new(file);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-    writer
-        .start_file(entry_name, options)
-        .map_err(|err| format!("Failed to start zip entry '{entry_name}': {err}"))?;
-    writer
-        .write_all(&bytes)
-        .map_err(|err| format!("Failed to write zip entry '{entry_name}': {err}"))?;
+    for entry in entries {
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .unix_permissions(entry.mode);
+        writer
+            .start_file(entry.name, options)
+            .map_err(|err| format!("Failed to start zip entry '{}': {err}", entry.name))?;
+        writer
+            .write_all(entry.bytes)
+            .map_err(|err| format!("Failed to write zip entry '{}': {err}", entry.name))?;
+    }
+
     writer
         .finish()
         .map_err(|err| format!("Failed to finalize {}: {err}", dest.display()))?;
@@ -99,7 +113,7 @@ pub fn generate_checksums(dist_dir: &Path, output_file: &Path) -> Result<String,
     let mut names = collect_archive_names(dist_dir)?;
     if names.is_empty() {
         return Err(format!(
-            "No .tar.gz or .zip archives found in {}",
+            "No release artifacts (.tar.gz, .zip, .dmg, .deb, .AppImage, .exe) found in {}",
             dist_dir.display()
         ));
     }
@@ -264,15 +278,17 @@ fn collect_archive_names(dist_dir: &Path) -> Result<Vec<String>, String> {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if is_archive_filename(&name) {
+        if is_release_asset_filename(&name) {
             names.push(name);
         }
     }
     Ok(names)
 }
 
-fn is_archive_filename(name: &str) -> bool {
-    name.ends_with(".tar.gz") || name.ends_with(".zip")
+fn is_release_asset_filename(name: &str) -> bool {
+    [".tar.gz", ".zip", ".dmg", ".deb", ".AppImage", ".exe"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
 }
 
 fn sha256_hex(path: &Path) -> Result<String, String> {
@@ -447,7 +463,12 @@ mod tests {
         fs::create_dir_all(&dist).expect("create dist");
         fs::write(dist.join("z-last.zip"), b"zzz").expect("write z");
         fs::write(dist.join("a-first.tar.gz"), b"aaa").expect("write a");
+        fs::write(dist.join("app.dmg"), b"dmg").expect("write dmg");
+        fs::write(dist.join("app.deb"), b"deb").expect("write deb");
+        fs::write(dist.join("app.AppImage"), b"appimage").expect("write appimage");
+        fs::write(dist.join("setup.exe"), b"exe").expect("write exe");
         fs::write(dist.join("notes.txt"), b"ignore").expect("write notes");
+        fs::write(dist.join("README.md"), b"ignore").expect("write readme");
         fs::create_dir_all(dist.join("nested.tar.gz")).expect("create dir");
         let output = dist.join("SHA256SUMS.txt");
 
@@ -456,21 +477,21 @@ mod tests {
 
         assert_eq!(text, disk_text);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(
-            lines[0],
-            format!(
-                "{}  a-first.tar.gz",
-                sha256_hex(&dist.join("a-first.tar.gz")).expect("hash")
-            )
-        );
-        assert_eq!(
-            lines[1],
-            format!(
-                "{}  z-last.zip",
-                sha256_hex(&dist.join("z-last.zip")).expect("hash")
-            )
-        );
+        let expected_names = [
+            "a-first.tar.gz",
+            "app.AppImage",
+            "app.deb",
+            "app.dmg",
+            "setup.exe",
+            "z-last.zip",
+        ];
+        assert_eq!(lines.len(), expected_names.len());
+        for (line, name) in lines.iter().zip(expected_names.iter()) {
+            assert_eq!(
+                *line,
+                format!("{}  {name}", sha256_hex(&dist.join(name)).expect("hash"))
+            );
+        }
         let (digest, _) = lines[0].split_once("  ").expect("two-space separator");
         assert_eq!(digest.len(), 64);
         assert!(

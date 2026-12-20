@@ -44,7 +44,39 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang cmake pkg-config \
             libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev libvulkan1
+            libssl-dev libzstd-dev libvulkan1 \
+            desktop-file-utils file curl
+
+      - name: Install appimagetool (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          case "${{ matrix.target }}" in
+            x86_64-unknown-linux-gnu) APPIMAGE_ARCH="x86_64" ;;
+            aarch64-unknown-linux-gnu) APPIMAGE_ARCH="aarch64" ;;
+            *) echo "Unsupported Linux target: ${{ matrix.target }}" >&2; exit 1 ;;
+          esac
+          curl -fsSL \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${APPIMAGE_ARCH}.AppImage" \
+            -o /tmp/appimagetool
+          sudo install -m 0755 /tmp/appimagetool /usr/local/bin/appimagetool
+          rm -f /tmp/appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 /usr/local/bin/appimagetool --version
+
+      - name: Ensure NSIS is installed (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
+          if (-not $makensis -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y
+          }
+          $nsisDir = "C:\Program Files (x86)\NSIS"
+          if (Test-Path $nsisDir) {
+            Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+            $env:PATH = "$nsisDir;$env:PATH"
+          }
+          makensis /VERSION
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -73,7 +105,7 @@ jobs:
         run: cargo build --release --locked -p launcher-app -p launcher-cli --target ${{ matrix.target }}
 
       - name: Package release archives with xtask
-        run: cargo xtask package --target ${{ matrix.target }} --dist dist
+        run: cargo xtask package --target ${{ matrix.target }} --dist dist --require-installers
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
@@ -95,12 +127,39 @@ jobs:
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt
+        shell: bash
         run: |
           cd dist
-          LC_ALL=C sha256sum *.tar.gz *.zip | sort -k2 > SHA256SUMS.txt
+          shopt -s nullglob
+          LC_ALL=C sha256sum *.dmg *.deb *.AppImage *.exe *.tar.gz *.zip | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" --generate-notes
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          cat > /tmp/release-notes.md <<EOF
+          ## Download & Install
+
+          | Platform | Recommended Installer | Notes |
+          |---|---|---|
+          | **macOS (Apple Silicon)** | \`Dev-Launcher-${VERSION}-aarch64-apple-darwin.dmg\` | Open and drag **Dev Launcher** to \`Applications\` |
+          | **macOS (Intel)** | \`Dev-Launcher-${VERSION}-x86_64-apple-darwin.dmg\` | Open and drag **Dev Launcher** to \`Applications\` |
+          | **Windows (x64)** | \`Dev-Launcher-${VERSION}-x86_64-setup.exe\` | Per-user installer with Start Menu shortcut and uninstaller |
+          | **Linux (Debian / Ubuntu x64)** | \`dev-launcher_${VERSION}_amd64.deb\` | \`sudo apt install ./dev-launcher_${VERSION}_amd64.deb\` |
+          | **Linux (Debian / Ubuntu ARM64)** | \`dev-launcher_${VERSION}_arm64.deb\` | \`sudo apt install ./dev-launcher_${VERSION}_arm64.deb\` |
+          | **Linux (Portable x64)** | \`Dev-Launcher-${VERSION}-x86_64.AppImage\` | \`chmod +x\` and run directly on most distros |
+          | **Linux (Portable ARM64)** | \`Dev-Launcher-${VERSION}-aarch64.AppImage\` | \`chmod +x\` and run directly on most distros |
+
+          ### First-run notes
+          - **macOS:** Builds are ad-hoc signed. If Gatekeeper blocks the first launch, run \`xattr -cr "/Applications/Dev Launcher.app"\` or click **Open Anyway** in *System Settings → Privacy & Security*.
+          - **Windows:** Builds are currently unsigned. On SmartScreen, click **More info → Run anyway**.
+          - **Linux \`.deb\` vs \`.AppImage\`:** \`.AppImage\` and user-level installs support in-app self-updates directly. \`.deb\` installs to \`/usr/bin\` (root-owned); update by installing the newer \`.deb\`.
+
+          ### Other archives
+          The \`launcher-app-*\`, \`dev-launcher-cli-*\`, \`dev-launcher-app-*\`, and \`dev-launcher-desktop-*\` archives are also attached for the in-app self-updater, standalone CLI, and manual/portable setups. Verify downloads with \`SHA256SUMS.txt\`.
+          EOF
+          gh release create "${TAG}" dist/* --repo "${{ github.repository }}" --notes-file /tmp/release-notes.md --generate-notes

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use metadata::{APP_BINARY, BUNDLE_NAME, CLI_BINARY, ICON_REL_PATH};
+use metadata::{APP_BINARY, BUNDLE_NAME, CLI_BINARY, ICON_PNG_512_REL_PATH};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Task {
@@ -22,6 +22,7 @@ enum Task {
         target: Option<String>,
         dist: PathBuf,
         build: bool,
+        require_installers: bool,
     },
     InstallApp {
         build: bool,
@@ -59,7 +60,8 @@ fn run(task: Task) -> Result<(), String> {
             target,
             dist,
             build,
-        } => run_package(target.as_deref(), &dist, build),
+            require_installers,
+        } => run_package(target.as_deref(), &dist, build, require_installers),
         Task::InstallApp { build, dest } => run_install_app(build, dest.as_deref()),
         Task::Checksums { dir } => run_checksums(&dir),
     }
@@ -69,6 +71,7 @@ fn run_package(
     explicit_target: Option<&str>,
     dist_dir: &Path,
     force_build: bool,
+    require_installers: bool,
 ) -> Result<(), String> {
     let root = metadata::repo_root()?;
     let target = match explicit_target {
@@ -93,7 +96,15 @@ fn run_package(
     }
 
     let created = if metadata::is_windows_target(&target) {
-        windows::package_windows_archives(&release_dir, &target, dist_dir)?
+        let version = metadata::read_workspace_version(&root)?;
+        windows::package_windows_archives(&windows::WindowsPackageRequest {
+            repo_root: &root,
+            release_dir: &release_dir,
+            target: &target,
+            version: &version,
+            dist_dir,
+            require_installers,
+        })?
     } else {
         package_unix_archives(&UnixPackageRequest {
             root: &root,
@@ -101,6 +112,7 @@ fn run_package(
             app_bin_path: &app_bin_path,
             cli_bin_path: &cli_bin_path,
             dist_dir,
+            require_installers,
         })?
     };
 
@@ -116,6 +128,7 @@ struct UnixPackageRequest<'a> {
     app_bin_path: &'a Path,
     cli_bin_path: &'a Path,
     dist_dir: &'a Path,
+    require_installers: bool,
 }
 
 fn package_unix_archives(req: &UnixPackageRequest<'_>) -> Result<Vec<PathBuf>, String> {
@@ -133,7 +146,7 @@ fn package_unix_archives(req: &UnixPackageRequest<'_>) -> Result<Vec<PathBuf>, S
     archive::write_tar_gz_single_file(req.cli_bin_path, CLI_BINARY, 0o755, &cli_archive)?;
     created.push(cli_archive);
 
-    let icon_source = req.root.join(ICON_REL_PATH);
+    let icon_source = req.root.join(ICON_PNG_512_REL_PATH);
     let version = metadata::read_workspace_version(req.root)?;
 
     if metadata::is_macos_target(req.target) && cfg!(target_os = "macos") {
@@ -145,6 +158,10 @@ fn package_unix_archives(req: &UnixPackageRequest<'_>) -> Result<Vec<PathBuf>, S
             .join(format!("dev-launcher-app-{}.tar.gz", req.target));
         archive::write_tar_gz_dir(&bundle_dir, BUNDLE_NAME, &bundle_archive)?;
         created.push(bundle_archive);
+
+        let dmg_path = req.dist_dir.join(macos::dmg_filename(&version, req.target));
+        let built_dmg = macos::build_dmg_installer(&bundle_dir, &dmg_path)?;
+        created.push(built_dmg);
     }
 
     if metadata::is_linux_target(req.target) {
@@ -153,11 +170,35 @@ fn package_unix_archives(req: &UnixPackageRequest<'_>) -> Result<Vec<PathBuf>, S
             .join(format!("dev-launcher-desktop-{}.tar.gz", req.target));
         linux::package_linux_desktop_bundle(
             req.app_bin_path,
-            &icon_source,
+            req.root,
             &version,
             &desktop_archive,
         )?;
         created.push(desktop_archive);
+
+        let linux_input = linux::LinuxPackageInput {
+            binary_path: req.app_bin_path,
+            repo_root: req.root,
+            target: req.target,
+            version: &version,
+        };
+        let require_tools = req.require_installers && cfg!(target_os = "linux");
+
+        let deb_path = req
+            .dist_dir
+            .join(linux::deb_filename(&version, req.target)?);
+        if let Some(built_deb) = linux::build_deb_package(&linux_input, &deb_path, require_tools)? {
+            created.push(built_deb);
+        }
+
+        let appimage_path = req
+            .dist_dir
+            .join(linux::appimage_filename(&version, req.target)?);
+        if let Some(built_appimage) =
+            linux::build_appimage_package(&linux_input, &appimage_path, require_tools)?
+        {
+            created.push(built_appimage);
+        }
     }
 
     Ok(created)
@@ -175,7 +216,7 @@ fn run_install_app(force_build: bool, dest_dir: Option<&Path>) -> Result<(), Str
         build_release_packages(&root, None, &[APP_BINARY])?;
     }
 
-    let icon_source = root.join(ICON_REL_PATH);
+    let icon_source = root.join(ICON_PNG_512_REL_PATH);
     let version = metadata::read_workspace_version(&root)?;
     let temp_root = TempDirGuard::create("dev-launcher-install")?;
     let bundle_dir = temp_root.path().join(BUNDLE_NAME);
@@ -278,12 +319,14 @@ fn parse_package(args: &[String]) -> Result<Task, String> {
     let mut target = None;
     let mut dist = PathBuf::from("dist");
     let mut build = false;
+    let mut require_installers = false;
 
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "-h" | "--help" => return Ok(Task::Help),
             "--build" => build = true,
+            "--require-installers" => require_installers = true,
             "--target" => target = Some(next_value(args, &mut index, "--target")?),
             "--dist" => dist = PathBuf::from(next_value(args, &mut index, "--dist")?),
             flag => return Err(format!("Unknown option '{flag}' for 'package'")),
@@ -295,6 +338,7 @@ fn parse_package(args: &[String]) -> Result<Task, String> {
         target,
         dist,
         build,
+        require_installers,
     })
 }
 
@@ -348,7 +392,7 @@ fn print_usage() {
             "\n",
             "Commands:\n",
             "  verify-tag <tag>                                      Verify tag matches [workspace.package] version\n",
-            "  package [--target <triple>] [--dist <dir>] [--build]  Package release archives and desktop bundle\n",
+            "  package [--target <triple>] [--dist <dir>] [--build] [--require-installers]  Package release archives and native desktop installers\n",
             "  install-app [--build] [--dest <dir>]                  Build and install Dev Launcher.app (macOS only)\n",
             "  checksums [--dir <dist>]                              Generate SHA256SUMS.txt (default: dist)",
         )
@@ -406,6 +450,7 @@ mod tests {
                 target: None,
                 dist: PathBuf::from("dist"),
                 build: false,
+                require_installers: false,
             })
         );
         assert_eq!(
@@ -416,11 +461,13 @@ mod tests {
                 "--dist",
                 "out/dist",
                 "--build",
+                "--require-installers",
             ])),
             Ok(Task::Package {
                 target: Some("aarch64-apple-darwin".to_owned()),
                 dist: PathBuf::from("out/dist"),
                 build: true,
+                require_installers: true,
             })
         );
         assert_eq!(

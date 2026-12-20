@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "macos", test))]
 use crate::metadata::{APP_BINARY, APP_NAME, BUNDLE_ID, MIN_MACOS_VERSION};
 
+#[cfg(any(target_os = "macos", test))]
 pub fn render_info_plist(version: &str) -> String {
     let app_name = xml_escape(APP_NAME);
     let bundle_id = xml_escape(BUNDLE_ID);
@@ -39,6 +41,7 @@ pub fn render_info_plist(version: &str) -> String {
     )
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn xml_escape(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -202,6 +205,63 @@ fn remove_dir_if_exists(path: &Path) -> Result<(), String> {
             .map_err(|err| format!("Failed to clean {}: {err}", path.display()))?;
     }
     Ok(())
+}
+
+pub fn dmg_filename(version: &str, target: &str) -> String {
+    format!("Dev-Launcher-{version}-{target}.dmg")
+}
+
+#[cfg(target_os = "macos")]
+pub fn build_dmg_installer(bundle_dir: &Path, dest_dmg: &Path) -> Result<PathBuf, String> {
+    use std::fs;
+
+    if !bundle_dir.is_dir() {
+        return Err(format!("App bundle not found at {}", bundle_dir.display()));
+    }
+
+    let work_dir = crate::TempDirGuard::create("dev-launcher-dmg")?;
+    let stage_dir = work_dir.path().join("stage");
+    fs::create_dir_all(&stage_dir)
+        .map_err(|err| format!("Failed to create {}: {err}", stage_dir.display()))?;
+
+    let staged_app = stage_dir.join(crate::metadata::BUNDLE_NAME);
+    run_tool("ditto", &[path_str(bundle_dir)?, path_str(&staged_app)?])?;
+    std::os::unix::fs::symlink("/Applications", stage_dir.join("Applications"))
+        .map_err(|err| format!("Failed to create Applications symlink: {err}"))?;
+
+    if let Some(parent) = dest_dmg.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("Failed to create {}: {err}", parent.display()))?;
+    }
+    if dest_dmg.exists() {
+        fs::remove_file(dest_dmg)
+            .map_err(|err| format!("Failed to remove stale {}: {err}", dest_dmg.display()))?;
+    }
+
+    run_tool(
+        "hdiutil",
+        &[
+            "create",
+            "-volname",
+            crate::metadata::APP_NAME,
+            "-srcfolder",
+            path_str(&stage_dir)?,
+            "-ov",
+            "-format",
+            "UDZO",
+            path_str(dest_dmg)?,
+        ],
+    )?;
+
+    Ok(dest_dmg.to_path_buf())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[allow(dead_code)]
+pub fn build_dmg_installer(_bundle_dir: &Path, _dest_dmg: &Path) -> Result<PathBuf, String> {
+    Err("macOS .dmg creation is only supported on macOS".to_owned())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -399,6 +459,14 @@ mod tests {
         assert!(plist.contains("<key>CFBundleVersion</key>\n  <string>0.4.2</string>"));
         assert!(plist.contains("<key>NSHighResolutionCapable</key>\n  <true/>"));
         assert!(plist.contains("<key>LSMinimumSystemVersion</key>\n  <string>12.0</string>"));
+    }
+
+    #[test]
+    fn formats_dmg_filename_with_version_and_target() {
+        assert_eq!(
+            dmg_filename("0.1.0", "aarch64-apple-darwin"),
+            "Dev-Launcher-0.1.0-aarch64-apple-darwin.dmg"
+        );
     }
 
     #[test]
