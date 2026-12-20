@@ -22,8 +22,8 @@ use crate::theme::{ThemePalette, ToolMonogramColors};
 
 static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
-        ImageFormat::Jpeg,
-        include_bytes!("../assets/app-icon.jpg").to_vec(),
+        ImageFormat::Png,
+        include_bytes!("../assets/app-icon-256.png").to_vec(),
     ))
 });
 
