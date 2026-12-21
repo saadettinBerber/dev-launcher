@@ -41,6 +41,7 @@ pub fn render_global_header(
 ) -> impl IntoElement + use<> {
     let custom_titlebar = !cfg!(target_os = "macos");
     let is_linux = cfg!(target_os = "linux");
+    let is_windows = cfg!(target_os = "windows");
     let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
     let show_window_controls = custom_titlebar && (!is_linux || is_client_decorated);
     let header_state = window.use_state(cx, |_window, _state_cx| HeaderWindowState {
@@ -264,23 +265,25 @@ pub fn render_global_header(
             palette,
         ));
     }
-    left_group = left_group
+    let mut brand = div()
+        .id("header-brand")
+        .h_full()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(app_emblem(32.0))
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(app_emblem(32.0))
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .whitespace_nowrap()
-                        .child("dev-launcher"),
-                ),
-        )
-        .child(tabs);
+                .text_size(px(14.0))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
+                .whitespace_nowrap()
+                .child("dev-launcher"),
+        );
+    if is_windows {
+        brand = brand.window_control_area(WindowControlArea::Drag);
+    }
+    left_group = left_group.child(brand).child(tabs);
 
     let mut header = div()
         .id("global-header")
@@ -302,6 +305,26 @@ pub fn render_global_header(
                 }
             }),
         );
+
+    if is_windows {
+        // Native drag regions receive title-bar input, so only mark the brand
+        // and the empty space between interactive groups as draggable.
+        let drag_spacer = || {
+            div()
+                .h_full()
+                .w(px(16.0))
+                .flex_grow(1.0)
+                .flex_shrink_0()
+                .window_control_area(WindowControlArea::Drag)
+        };
+        return header
+            .gap(px(0.0))
+            .child(left_group)
+            .child(drag_spacer())
+            .child(search_box.flex_grow(0.0).flex_basis(px(420.0)))
+            .child(drag_spacer())
+            .child(right_actions);
+    }
 
     if custom_titlebar {
         header = header
@@ -425,11 +448,15 @@ fn render_window_controls(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(10.0))
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+        .gap(px(10.0));
+
+    // The Windows backend records native caption button presses after GPUI dispatch.
+    if !cfg!(target_os = "windows") {
+        wrapper = wrapper.on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
         });
+    }
 
     let divider = div()
         .w(px(1.0))
